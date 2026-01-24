@@ -1,0 +1,72 @@
+# Copyright (c) 2025 Huawei Device Co., Ltd.
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+#####################hydra-fuzz###################
+import("//build/config/features.gni")
+import("//build/ohos.gni")
+import("//build/test.gni")
+
+##############################fuzztest##########################################
+ohos_fuzztest("TrafficManagementFuzzTest") {
+  module_output_path = "cellular_data/cellular_data"
+  module_out_path = module_output_path
+  SOURCE_DIR = "../../.."
+  fuzz_config_file = "$SOURCE_DIR/test/fuzztest/trafficmanagement_fuzzer"
+  include_dirs = [
+    "$SOURCE_DIR/services/include",
+    "$SOURCE_DIR/services/include/common",
+    "$SOURCE_DIR/services/include/utils",
+    "$SOURCE_DIR/test/fuzztest/common_fuzzer",
+  ]
+
+  deps = [
+    "$SOURCE_DIR:tel_cellular_data",
+    "$SOURCE_DIR/frameworks/native:tel_cellular_data_api",
+  ]
+
+  external_deps = [
+    "access_token:libaccesstoken_sdk",
+    "access_token:libnativetoken_shared",
+    "access_token:libtoken_setproc",
+    "c_utils:utils",
+    "core_service:libtel_common",
+    "hilog:libhilog",
+    "ipc:ipc_single",
+    "netmanager_base:net_stats_manager_if",
+  ]
+
+  defines = [
+    "TELEPHONY_LOG_TAG = \"TrafficManagementFuzzTest\"",
+    "LOG_DOMAIN = 0xD000F00",
+  ]
+
+  cflags = [
+    "-g",
+    "-O0",
+    "-Wno-unused-variable",
+    "-fno-omit-frame-pointer",
+  ]
+
+  sources = [
+    "$SOURCE_DIR/test/fuzztest/common_fuzzer/adddatatoken_fuzzer.cpp",
+    "trafficmanagement_fuzzer.cpp",
+  ]
+}
+
+###############################################################################
+group("fuzztest") {
+  testonly = true
+  deps = [ ":TrafficManagementFuzzTest" ]
+}
+###############################################################################
+
