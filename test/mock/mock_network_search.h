@@ -106,6 +106,12 @@ public:
     MOCK_METHOD(int32_t, StartManualNetworkScanCallback, (int32_t slotId,
         const sptr<INetworkSearchCallback> &callback), (override));
     MOCK_METHOD(int32_t, StopManualNetworkScanCallback, (int32_t slotId), (override));
+    MOCK_METHOD3(RegisterEmcRescueNetInfoCallback, int32_t(
+        const int32_t tokenId, int32_t type, const sptr<EmcRescueNetInfoCallback> &callback));
+    MOCK_METHOD2(UnRegisterEmcRescueNetInfoCallback, int32_t(const int32_t tokenId, int32_t type));
+    MOCK_METHOD1(StartEmcRescueService, int32_t(int64_t ueId));
+    MOCK_METHOD1(StopEmcRescueService, int32_t(int64_t ueId));
+    MOCK_METHOD0(IsInEmcRescueMode, bool());
 };
 
 }  // namespace Telephony

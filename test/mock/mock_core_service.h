@@ -182,6 +182,11 @@ public:
     MOCK_METHOD(int32_t, SetSimLabelIndex, (
         int32_t simId, int32_t simLabelIndex, const sptr<IRawParcelCallback> &callback), (override));
     MOCK_METHOD(bool, IsMultiSimsCapabilitySupported, (int32_t slotId), (override));
+    MOCK_METHOD(int32_t, RegisterEmcRescueNetInfoCallback,
+        (int32_t type, const sptr<EmcRescueNetInfoCallback> &callback), (override));
+    MOCK_METHOD(int32_t, UnRegisterEmcRescueNetInfoCallback, (int32_t type), (override));
+    MOCK_METHOD(int32_t, StartEmcRescueService, (int64_t ueId), (override));
+    MOCK_METHOD(int32_t, StopEmcRescueService, (int64_t ueId), (override));
 };
 }  // namespace Telephony
 }  // namespace OHOS
