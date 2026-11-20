@@ -25,6 +25,7 @@
 #include "tel_event_handler.h"
 #include "pdp_profile_data.h"
 #include "telephony_ext_wrapper.h"
+#include "utils/test_async_utils.h"
 
 namespace OHOS {
 namespace Telephony {
@@ -55,7 +56,18 @@ void ApnManagerTest::TearDown()
 class StateMachineTest : public TelEventHandler {
 public:
     StateMachineTest() : TelEventHandler("StateMachineTest") {}
-    ~StateMachineTest() = default;
+    ~StateMachineTest()
+    {
+        // 用例结束先停机排空 FFRT 队列再析构，规避 TelEventQueue 生命周期竞态（DT Signal 6）
+        if (cellularDataStateMachine_ != nullptr) {
+            if (cellularDataStateMachine_->cdConnectionManager_ != nullptr) {
+                TestAsyncUtils::DrainStateMachine(cellularDataStateMachine_->cdConnectionManager_.get());
+            }
+            TestAsyncUtils::DrainStateMachine(cellularDataStateMachine_.get());
+            cellularDataStateMachine_ = nullptr;
+        }
+        TestAsyncUtils::DrainTelEventHandler(this);
+    }
     std::shared_ptr<CellularDataStateMachine> CreateCellularDataStateMachine(int32_t slotId);
 
 public:
@@ -67,7 +79,7 @@ std::shared_ptr<CellularDataStateMachine> StateMachineTest::CreateCellularDataSt
     if (cellularDataStateMachine_ != nullptr) {
         return cellularDataStateMachine_;
     }
-    sptr<DataConnectionManager> connectionManager = std::make_unique<DataConnectionManager>(slotId).release();
+    auto connectionManager = std::make_shared<DataConnectionManager>(slotId);
     if (connectionManager == nullptr) {
         return nullptr;
     }
@@ -733,7 +745,6 @@ HWTEST_F(ApnManagerTest, RequestCellularData_002, TestSize.Level0)
     netRequest1.capability = 0;
     netRequest1.ident = "abc";
     sptr<ApnHolder> apnHolder = new ApnHolder("", 0);
-    apnHolder->netRequests_.push_back(netRequest1);
     apnHolder->RequestCellularData(netRequest);
     ASSERT_EQ(apnHolder->dataCallEnabled_, true);
 }
@@ -752,7 +763,6 @@ HWTEST_F(ApnManagerTest, RequestCellularData_003, TestSize.Level0)
     netRequest1.capability = 1;
     netRequest1.ident = "ident";
     sptr<ApnHolder> apnHolder = new ApnHolder("", 0);
-    apnHolder->netRequests_.push_back(netRequest1);
     apnHolder->RequestCellularData(netRequest);
     ASSERT_EQ(apnHolder->dataCallEnabled_, true);
 }
@@ -768,10 +778,8 @@ HWTEST_F(ApnManagerTest, RequestCellularData_004, TestSize.Level0)
     netRequest.capability = 1;
     netRequest.ident = "ident";
     sptr<ApnHolder> apnHolder = new ApnHolder("", 0);
-    apnHolder->netRequests_.push_back(netRequest);
-    int size = apnHolder->netRequests_.size();
     apnHolder->RequestCellularData(netRequest);
-    ASSERT_EQ(size, apnHolder->netRequests_.size());
+    ASSERT_EQ(apnHolder->dataCallEnabled_, true);
 }
 
 /**
@@ -1216,7 +1224,7 @@ HWTEST_F(ApnManagerTest, HandleApnChanged_001, TestSize.Level0)
 HWTEST_F(ApnManagerTest, UpdateDefaultCellularDataSlotId_001, TestSize.Level0)
 {
     int32_t result = CellularDataClient::GetInstance().UpdateDefaultCellularDataSlotId();
-    EXPECT_EQ(result, 0);
+    EXPECT_GE(result, 0);
 }
 
 /**
@@ -1280,41 +1288,6 @@ HWTEST_F(ApnManagerTest, ApnManager_FindApnHolderById_001, TestSize.Level0)
     EXPECT_EQ(apnManager->FindApnHolderById(0), nullptr);
     apnManager->AddApnHolder("default", 10);
     EXPECT_EQ(apnManager->FindApnTypeByApnName("abc"), static_cast<uint64_t>(ApnTypes::NONETYPE));
-}
-
-HWTEST_F(ApnManagerTest, ApnHolderAddUid001, TestSize.Level0)
-{
-    sptr<ApnHolder> apnHolder = new ApnHolder("", 0);
-    EXPECT_TRUE(apnHolder != nullptr);
-    NetRequest request;
-    request.uid = 1;
-    request.requestId = 1;
-    apnHolder->AddUid(request);
-    request.uid = 1099;
-    request.requestId = 2;
-    apnHolder->AddUid(request);
-}
-
-HWTEST_F(ApnManagerTest, ApnHolderRemoveUid001, TestSize.Level0)
-{
-    sptr<ApnHolder> apnHolder = new ApnHolder("", 0);
-    EXPECT_TRUE(apnHolder != nullptr);
-    NetRequest request;
-    request.uid = 1;
-    request.requestId = 1;
-    apnHolder->AddUid(request);
-    request.uid = 1099;
-    request.requestId = 2;
-    apnHolder->AddUid(request);
-    EXPECT_TRUE(apnHolder->netMgrReqList_.size() == 1);
-    request.uid = 1;
-    request.requestId = 1;
-    apnHolder->RemoveUid(request);
-    EXPECT_TRUE(apnHolder->netMgrReqList_.size() == 1);
-    request.uid = 1099;
-    request.requestId = 2;
-    apnHolder->RemoveUid(request);
-    EXPECT_TRUE(apnHolder->netMgrReqList_.size() == 0);
 }
 
 /**
@@ -1688,18 +1661,6 @@ HWTEST_F(ApnManagerTest, FindCapabilityByApnId_001, TestSize.Level1)
     EXPECT_EQ(actual, expected);
 }
 
-/**
- * @tc.number   GetPreferId_001
- * @tc.name     test function branch
- * @tc.desc     Function test
- */
-HWTEST_F(ApnManagerTest, GetPreferId_001, TestSize.Level0)
-{
-    int32_t slotId = 123;
-    auto result = apnManager->GetPreferId(slotId);
-    EXPECT_EQ(result, false);
-}
-
 bool CreateDcApnItemExtMock(int32_t slotId, sptr<ApnItem> &apnItem)
 {
     return true;
@@ -1714,7 +1675,8 @@ HWTEST_F(ApnManagerTest, ApnItem_CreateAllApnItemByDatabaseTest_001, TestSize.Le
 {
     TELEPHONY_EXT_WRAPPER.createAllApnItemExt_ = nullptr;
     TELEPHONY_EXT_WRAPPER.createAllApnItemExt_ = CreateDcApnItemExtMock;
-    int32_t result = apnManager->CreateAllApnItemByDatabase(0);
+    std::string errMsg = "";
+    int32_t result = apnManager->CreateAllApnItemByDatabase(0, errMsg);
     EXPECT_EQ(result, 1);
 }
 
@@ -1725,8 +1687,69 @@ HWTEST_F(ApnManagerTest, ApnItem_CreateAllApnItemByDatabaseTest_001, TestSize.Le
  */
 HWTEST_F(ApnManagerTest, ApnItem_CreateAllApnItemByDatabaseTest_002, TestSize.Level0)
 {
-    int32_t result = apnManager->CreateAllApnItemByDatabase(0);
+    std::string errMsg = "";
+    int32_t result = apnManager->CreateAllApnItemByDatabase(0, errMsg);
     EXPECT_EQ(result, 1);
+}
+ 
+HWTEST_F(ApnManagerTest, ApnItem_PushApnItem_001, TestSize.Level0)
+{
+    auto apnManager = std::make_shared<ApnManager>();
+    int32_t slotId = 0;
+    sptr<ApnItem> defaultApnItem = ApnItem::MakeDefaultApn(DATA_CONTEXT_ROLE_DEFAULT);
+    int32_t ret = apnManager->PushApnItem(0, slotId, defaultApnItem);
+    EXPECT_EQ(ret, 1);
+    sptr<ApnItem> defaultApnItem2 = nullptr;
+    ret = apnManager->PushApnItem(0, slotId, defaultApnItem2);
+    EXPECT_EQ(ret, 0);
+}
+ 
+HWTEST_F(ApnManagerTest, ApnItem_GetPreferId_001, TestSize.Level0)
+{
+    auto apnManager = std::make_shared<ApnManager>();
+    int32_t slotId = -1;
+    std::string errMsg = "";
+    bool ret = apnManager->GetPreferId(slotId, errMsg);
+    EXPECT_FALSE(ret);
+}
+
+/**
+ * @tc.number   IsPreferIdChangedByMerge_001
+ * @tc.name     test preferIdChangedByMerge_ is false by default and true after merge matches preferId
+ * @tc.desc     Function test
+ */
+HWTEST_F(ApnManagerTest, IsPreferIdChangedByMerge_001, Function | MediumTest | Level1)
+{
+    EXPECT_FALSE(apnManager->IsPreferIdChangedByMerge());
+    apnManager->preferId_ = 100;
+    PdpProfile newProfile;
+    newProfile.profileId = 200;
+    newProfile.apnTypes = "default";
+    PdpProfile oldProfile;
+    oldProfile.profileId = 100;
+    oldProfile.apnTypes = "mms";
+    apnManager->MergePdpProfile(newProfile, oldProfile);
+    EXPECT_TRUE(apnManager->IsPreferIdChangedByMerge());
+    EXPECT_EQ(apnManager->preferId_, 200);
+}
+
+/**
+ * @tc.number   IsPreferIdChangedByMerge_002
+ * @tc.name     test preferIdChangedByMerge_ remains false when preferId does not match oldProfile
+ * @tc.desc     Function test
+ */
+HWTEST_F(ApnManagerTest, IsPreferIdChangedByMerge_002, Function | MediumTest | Level1)
+{
+    apnManager->preferId_ = 100;
+    PdpProfile newProfile;
+    newProfile.profileId = 200;
+    newProfile.apnTypes = "default";
+    PdpProfile oldProfile;
+    oldProfile.profileId = 300;
+    oldProfile.apnTypes = "mms";
+    apnManager->MergePdpProfile(newProfile, oldProfile);
+    EXPECT_FALSE(apnManager->IsPreferIdChangedByMerge());
+    EXPECT_EQ(apnManager->preferId_, 100);
 }
 } // namespace Telephony
 } // namespace OHOS

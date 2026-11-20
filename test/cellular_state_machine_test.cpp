@@ -33,6 +33,7 @@
 #include "tel_event_handler.h"
 #include "telephony_types.h"
 #include "tel_ril_data_parcel.h"
+#include "utils/test_async_utils.h"
 
 namespace OHOS {
 namespace Telephony {
@@ -76,31 +77,60 @@ void CellularStateMachineTest::TearDown() {}
 class IncallDataStateMachineTest : public TelEventHandler {
 public:
     IncallDataStateMachineTest() : TelEventHandler("IncallDataStateMachineTest") {}
-    ~IncallDataStateMachineTest() = default;
-    std::shared_ptr<IncallDataStateMachine> CreateIncallDataStateMachine(int32_t slotId);
+    ~IncallDataStateMachineTest()
+    {
+        // 用例结束先停机排空 FFRT 队列再析构，规避 TelEventQueue 生命周期竞态（DT Signal 6）
+        if (incallStateMachine_ != nullptr) {
+            TestAsyncUtils::DrainStateMachine(incallStateMachine_.get());
+            incallStateMachine_ = nullptr;
+        }
+        TestAsyncUtils::DrainTelEventHandler(this);
+    }
+    std::shared_ptr<IncallDataStateMachine> CreateIncallDataStateMachine();
+    int32_t Init(int32_t callState, int32_t slotId);
 
 public:
     std::shared_ptr<IncallDataStateMachine> incallStateMachine_ = nullptr;
 };
 
-std::shared_ptr<IncallDataStateMachine> IncallDataStateMachineTest::CreateIncallDataStateMachine(int32_t slotId)
+std::shared_ptr<IncallDataStateMachine> IncallDataStateMachineTest::CreateIncallDataStateMachine()
 {
     if (incallStateMachine_ != nullptr) {
         return incallStateMachine_;
     }
+    incallStateMachine_ = std::make_shared<IncallDataStateMachine>();
+    return incallStateMachine_;
+}
+
+int32_t IncallDataStateMachineTest::Init(int32_t callState, int32_t slotId)
+{
     sptr<ApnManager> apnManager = std::make_unique<ApnManager>().release();
     if (apnManager == nullptr) {
-        return nullptr;
+        return -1;
     }
-    incallStateMachine_ = std::make_shared<IncallDataStateMachine>(slotId,
-        std::weak_ptr<TelEventHandler>(std::static_pointer_cast<TelEventHandler>(shared_from_this())), apnManager);
-    return incallStateMachine_;
+    if (incallStateMachine_ == nullptr) {
+        return -1;
+    }
+    incallStateMachine_->Init(callState, slotId, std::weak_ptr<TelEventHandler>(
+        std::static_pointer_cast<TelEventHandler>(shared_from_this())), apnManager);
+    return 0;
 }
 
 class CellularMachineTest : public TelEventHandler {
 public:
     CellularMachineTest() : TelEventHandler("CellularDataStateMachineTest") {}
-    ~CellularMachineTest() = default;
+    ~CellularMachineTest()
+    {
+        // 用例结束先停机排空 FFRT 队列再析构，规避 TelEventQueue 生命周期竞态（DT Signal 6）
+        if (cellularDataStateMachine_ != nullptr) {
+            if (cellularDataStateMachine_->cdConnectionManager_ != nullptr) {
+                TestAsyncUtils::DrainStateMachine(cellularDataStateMachine_->cdConnectionManager_.get());
+            }
+            TestAsyncUtils::DrainStateMachine(cellularDataStateMachine_.get());
+            cellularDataStateMachine_ = nullptr;
+        }
+        TestAsyncUtils::DrainTelEventHandler(this);
+    }
     std::shared_ptr<CellularDataStateMachine> CreateCellularDataConnect(int32_t slotId);
 
 public:
@@ -112,7 +142,7 @@ std::shared_ptr<CellularDataStateMachine> CellularMachineTest::CreateCellularDat
     if (cellularDataStateMachine_ != nullptr) {
         return cellularDataStateMachine_;
     }
-    sptr<DataConnectionManager> connectionManager = std::make_unique<DataConnectionManager>(slotId).release();
+    auto connectionManager = std::make_shared<DataConnectionManager>(slotId);
     if (connectionManager == nullptr) {
         return nullptr;
     }
@@ -131,7 +161,9 @@ HWTEST_F(CellularStateMachineTest, HasAnyConnectedState_001, Function | MediumTe
 {
     std::shared_ptr<IncallDataStateMachineTest> incallStateMachineTest = std::make_shared<IncallDataStateMachineTest>();
     std::shared_ptr<IncallDataStateMachine> incallStateMachine =
-        incallStateMachineTest->CreateIncallDataStateMachine(0);
+        incallStateMachineTest->CreateIncallDataStateMachine();
+    incallStateMachine->slotId_ = 0;
+    
     incallStateMachine->apnManager_ = nullptr;
     ASSERT_EQ(incallStateMachine->HasAnyConnectedState(), false);
 }
@@ -145,10 +177,13 @@ HWTEST_F(CellularStateMachineTest, IdleState_StateBegin_001, Function | MediumTe
 {
     std::shared_ptr<IncallDataStateMachineTest> incallStateMachineTest = std::make_shared<IncallDataStateMachineTest>();
     std::shared_ptr<IncallDataStateMachine> incallStateMachine =
-        incallStateMachineTest->CreateIncallDataStateMachine(0);
-    incallStateMachine->Init(TelCallStatus::CALL_STATUS_DIALING);
+        incallStateMachineTest->CreateIncallDataStateMachine();
+    if (incallStateMachineTest->Init(TelCallStatus::CALL_STATUS_DIALING, 0) < 0) {
+        incallStateMachine = nullptr;
+    }
+    
     incallStateMachine->TransitionTo(incallStateMachine->idleState_);
-    auto idleState = static_cast<IdleState *>(incallStateMachine->idleState_.GetRefPtr());
+    auto idleState = std::static_pointer_cast<IdleState>(incallStateMachine->idleState_);
     incallStateMachine = nullptr;
     idleState->stateMachine_ = incallStateMachine;
     idleState->StateBegin();
@@ -164,10 +199,12 @@ HWTEST_F(CellularStateMachineTest, IdleState_StateBegin_002, Function | MediumTe
 {
     std::shared_ptr<IncallDataStateMachineTest> incallStateMachineTest = std::make_shared<IncallDataStateMachineTest>();
     std::shared_ptr<IncallDataStateMachine> incallStateMachine =
-        incallStateMachineTest->CreateIncallDataStateMachine(0);
-    incallStateMachine->Init(TelCallStatus::CALL_STATUS_DIALING);
+        incallStateMachineTest->CreateIncallDataStateMachine();
+    if (incallStateMachineTest->Init(TelCallStatus::CALL_STATUS_DIALING, 0) < 0) {
+        incallStateMachine = nullptr;
+    }
     incallStateMachine->TransitionTo(incallStateMachine->idleState_);
-    auto idleState = static_cast<IdleState *>(incallStateMachine->idleState_.GetRefPtr());
+    auto idleState = std::static_pointer_cast<IdleState>(incallStateMachine->idleState_);
     incallStateMachine->UpdateCallState(static_cast<int32_t>(TelCallStatus::CALL_STATUS_IDLE));
     idleState->stateMachine_ = incallStateMachine;
     idleState->StateBegin();
@@ -183,10 +220,12 @@ HWTEST_F(CellularStateMachineTest, IdleState_StateBegin_003, Function | MediumTe
 {
     std::shared_ptr<IncallDataStateMachineTest> incallStateMachineTest = std::make_shared<IncallDataStateMachineTest>();
     std::shared_ptr<IncallDataStateMachine> incallStateMachine =
-        incallStateMachineTest->CreateIncallDataStateMachine(0);
-    incallStateMachine->Init(TelCallStatus::CALL_STATUS_DIALING);
+        incallStateMachineTest->CreateIncallDataStateMachine();
+    if (incallStateMachineTest->Init(TelCallStatus::CALL_STATUS_DIALING, 0) < 0) {
+        incallStateMachine = nullptr;
+    }
     incallStateMachine->TransitionTo(incallStateMachine->idleState_);
-    auto idleState = static_cast<IdleState *>(incallStateMachine->idleState_.GetRefPtr());
+    auto idleState = std::static_pointer_cast<IdleState>(incallStateMachine->idleState_);
     incallStateMachine->UpdateCallState(static_cast<int32_t>(TelCallStatus::CALL_STATUS_DISCONNECTED));
     idleState->stateMachine_ = incallStateMachine;
     idleState->StateBegin();
@@ -202,10 +241,12 @@ HWTEST_F(CellularStateMachineTest, IdleState_StateProcess_001, Function | Medium
 {
     std::shared_ptr<IncallDataStateMachineTest> incallStateMachineTest = std::make_shared<IncallDataStateMachineTest>();
     std::shared_ptr<IncallDataStateMachine> incallStateMachine =
-        incallStateMachineTest->CreateIncallDataStateMachine(0);
-    incallStateMachine->Init(TelCallStatus::CALL_STATUS_DIALING);
+        incallStateMachineTest->CreateIncallDataStateMachine();
+    if (incallStateMachineTest->Init(TelCallStatus::CALL_STATUS_DIALING, 0) < 0) {
+        incallStateMachine = nullptr;
+    }
     incallStateMachine->TransitionTo(incallStateMachine->idleState_);
-    auto idleState = static_cast<IdleState *>(incallStateMachine->idleState_.GetRefPtr());
+    auto idleState = std::static_pointer_cast<IdleState>(incallStateMachine->idleState_);
     incallStateMachine = nullptr;
     idleState->stateMachine_ = incallStateMachine;
     auto event = AppExecFwk::InnerEvent::Get(CellularDataEventCode::MSG_SM_INCALL_DATA_DATA_DISCONNECTED);
@@ -222,10 +263,12 @@ HWTEST_F(CellularStateMachineTest, IdleState_StateProcess_002, Function | Medium
 {
     std::shared_ptr<IncallDataStateMachineTest> incallStateMachineTest = std::make_shared<IncallDataStateMachineTest>();
     std::shared_ptr<IncallDataStateMachine> incallStateMachine =
-        incallStateMachineTest->CreateIncallDataStateMachine(0);
-    incallStateMachine->Init(TelCallStatus::CALL_STATUS_DIALING);
+        incallStateMachineTest->CreateIncallDataStateMachine();
+    if (incallStateMachineTest->Init(TelCallStatus::CALL_STATUS_DIALING, 0) < 0) {
+        incallStateMachine = nullptr;
+    }
     incallStateMachine->TransitionTo(incallStateMachine->idleState_);
-    auto idleState = static_cast<IdleState *>(incallStateMachine->idleState_.GetRefPtr());
+    auto idleState = std::static_pointer_cast<IdleState>(incallStateMachine->idleState_);
     idleState->stateMachine_ = incallStateMachine;
     idleState->eventIdFunMap_.clear();
     auto event = AppExecFwk::InnerEvent::Get(CellularDataEventCode::MSG_SM_INCALL_DATA_CALL_STARTED);
@@ -242,10 +285,12 @@ HWTEST_F(CellularStateMachineTest, IdleState_IncallStateMachine_001, Function | 
 {
     std::shared_ptr<IncallDataStateMachineTest> incallStateMachineTest = std::make_shared<IncallDataStateMachineTest>();
     std::shared_ptr<IncallDataStateMachine> incallStateMachine =
-        incallStateMachineTest->CreateIncallDataStateMachine(0);
-    incallStateMachine->Init(TelCallStatus::CALL_STATUS_DIALING);
+        incallStateMachineTest->CreateIncallDataStateMachine();
+    if (incallStateMachineTest->Init(TelCallStatus::CALL_STATUS_DIALING, 0) < 0) {
+        incallStateMachine = nullptr;
+    }
     incallStateMachine->TransitionTo(incallStateMachine->idleState_);
-    auto idleState = static_cast<IdleState *>(incallStateMachine->idleState_.GetRefPtr());
+    auto idleState = std::static_pointer_cast<IdleState>(incallStateMachine->idleState_);
     incallStateMachine = nullptr;
     idleState->stateMachine_ = incallStateMachine;
     auto event = AppExecFwk::InnerEvent::Get(CellularDataEventCode::MSG_SM_INCALL_DATA_DATA_DISCONNECTED);
@@ -268,14 +313,16 @@ HWTEST_F(CellularStateMachineTest, StateProcess_001, Function | MediumTest | Lev
 {
     std::shared_ptr<IncallDataStateMachineTest> incallStateMachineTest = std::make_shared<IncallDataStateMachineTest>();
     std::shared_ptr<IncallDataStateMachine> incallStateMachine =
-        incallStateMachineTest->CreateIncallDataStateMachine(0);
+        incallStateMachineTest->CreateIncallDataStateMachine();
+    if (incallStateMachineTest->Init(TelCallStatus::CALL_STATUS_DIALING, 0) < 0) {
+        incallStateMachine = nullptr;
+    }
     auto event = AppExecFwk::InnerEvent::Get(CellularDataEventCode::MSG_SM_INCALL_DATA_DATA_DISCONNECTED);
-    incallStateMachine->Init(TelCallStatus::CALL_STATUS_DIALING);
     incallStateMachine->TransitionTo(incallStateMachine->activatingSecondaryState_);
     incallStateMachine->TransitionTo(incallStateMachine->activatedSecondaryState_);
     incallStateMachine->TransitionTo(incallStateMachine->deactivatingSecondaryState_);
     auto deactivatingSecondaryState =
-        static_cast<DeactivatingSecondaryState *>(incallStateMachine->deactivatingSecondaryState_.GetRefPtr());
+        std::static_pointer_cast<DeactivatingSecondaryState>(incallStateMachine->deactivatingSecondaryState_);
     bool result = deactivatingSecondaryState->StateProcess(event);
     EXPECT_EQ(result, true);
 }
@@ -289,14 +336,16 @@ HWTEST_F(CellularStateMachineTest, StateProcess_002, Function | MediumTest | Lev
 {
     std::shared_ptr<IncallDataStateMachineTest> incallStateMachineTest = std::make_shared<IncallDataStateMachineTest>();
     std::shared_ptr<IncallDataStateMachine> incallStateMachine =
-        incallStateMachineTest->CreateIncallDataStateMachine(0);
+        incallStateMachineTest->CreateIncallDataStateMachine();
+    if (incallStateMachineTest->Init(TelCallStatus::CALL_STATUS_DIALING, 0) < 0) {
+        incallStateMachine = nullptr;
+    }
     auto event = AppExecFwk::InnerEvent::Get(CellularDataEventCode::MSG_SM_INCALL_DATA_DATA_DISCONNECTED);
-    incallStateMachine->Init(TelCallStatus::CALL_STATUS_DIALING);
     incallStateMachine->TransitionTo(incallStateMachine->activatingSecondaryState_);
     incallStateMachine->TransitionTo(incallStateMachine->activatedSecondaryState_);
     incallStateMachine->TransitionTo(incallStateMachine->deactivatingSecondaryState_);
     auto deactivatingSecondaryState =
-        static_cast<DeactivatingSecondaryState *>(incallStateMachine->deactivatingSecondaryState_.GetRefPtr());
+        std::static_pointer_cast<DeactivatingSecondaryState>(incallStateMachine->deactivatingSecondaryState_);
     bool result = deactivatingSecondaryState->StateProcess(event);
     EXPECT_EQ(result, true);
 }
@@ -310,14 +359,16 @@ HWTEST_F(CellularStateMachineTest, StateProcess_003, Function | MediumTest | Lev
 {
     std::shared_ptr<IncallDataStateMachineTest> incallStateMachineTest = std::make_shared<IncallDataStateMachineTest>();
     std::shared_ptr<IncallDataStateMachine> incallStateMachine =
-        incallStateMachineTest->CreateIncallDataStateMachine(0);
+        incallStateMachineTest->CreateIncallDataStateMachine();
+    if (incallStateMachineTest->Init(TelCallStatus::CALL_STATUS_DIALING, 0) < 0) {
+        incallStateMachine = nullptr;
+    }
     auto event = AppExecFwk::InnerEvent::Get(CellularDataEventCode::MSG_SM_INCALL_DATA_DATA_DISCONNECTED);
-    incallStateMachine->Init(TelCallStatus::CALL_STATUS_DIALING);
     incallStateMachine->TransitionTo(incallStateMachine->activatingSecondaryState_);
     incallStateMachine->TransitionTo(incallStateMachine->activatedSecondaryState_);
     incallStateMachine->TransitionTo(incallStateMachine->deactivatingSecondaryState_);
     auto deactivatingSecondaryState =
-        static_cast<DeactivatingSecondaryState *>(incallStateMachine->deactivatingSecondaryState_.GetRefPtr());
+        std::static_pointer_cast<DeactivatingSecondaryState>(incallStateMachine->deactivatingSecondaryState_);
     incallStateMachine = nullptr;
     deactivatingSecondaryState->stateMachine_ = incallStateMachine;
     bool result = deactivatingSecondaryState->StateProcess(event);
@@ -334,14 +385,16 @@ HWTEST_F(CellularStateMachineTest, StateProcess_004, Function | MediumTest | Lev
 {
     std::shared_ptr<IncallDataStateMachineTest> incallStateMachineTest = std::make_shared<IncallDataStateMachineTest>();
     std::shared_ptr<IncallDataStateMachine> incallStateMachine =
-        incallStateMachineTest->CreateIncallDataStateMachine(0);
+        incallStateMachineTest->CreateIncallDataStateMachine();
+    if (incallStateMachineTest->Init(TelCallStatus::CALL_STATUS_DIALING, 0) < 0) {
+        incallStateMachine = nullptr;
+    }
     auto event = AppExecFwk::InnerEvent::Get(CellularDataEventCode::MSG_SM_INCALL_DATA_DATA_DISCONNECTED);
-    incallStateMachine->Init(TelCallStatus::CALL_STATUS_DIALING);
     incallStateMachine->TransitionTo(incallStateMachine->activatingSecondaryState_);
     incallStateMachine->TransitionTo(incallStateMachine->activatedSecondaryState_);
     incallStateMachine->TransitionTo(incallStateMachine->deactivatingSecondaryState_);
     auto deactivatingSecondaryState =
-        static_cast<DeactivatingSecondaryState *>(incallStateMachine->deactivatingSecondaryState_.GetRefPtr());
+        std::static_pointer_cast<DeactivatingSecondaryState>(incallStateMachine->deactivatingSecondaryState_);
     bool result = deactivatingSecondaryState->StateProcess(event);
     EXPECT_EQ(result, true);
 }
@@ -355,12 +408,14 @@ HWTEST_F(CellularStateMachineTest, ActivatingStateProcess_001, Function | Medium
 {
     std::shared_ptr<IncallDataStateMachineTest> incallStateMachineTest = std::make_shared<IncallDataStateMachineTest>();
     std::shared_ptr<IncallDataStateMachine> incallStateMachine =
-        incallStateMachineTest->CreateIncallDataStateMachine(0);
+        incallStateMachineTest->CreateIncallDataStateMachine();
+    if (incallStateMachineTest->Init(TelCallStatus::CALL_STATUS_DIALING, 0) < 0) {
+        incallStateMachine = nullptr;
+    }
     auto event = AppExecFwk::InnerEvent::Get(CellularDataEventCode::MSG_SM_INCALL_DATA_DATA_CONNECTED);
-    incallStateMachine->Init(TelCallStatus::CALL_STATUS_DIALING);
     incallStateMachine->TransitionTo(incallStateMachine->activatingSecondaryState_);
     auto activatingSecondaryState =
-        static_cast<ActivatingSecondaryState *>(incallStateMachine->activatingSecondaryState_.GetRefPtr());
+        std::static_pointer_cast<ActivatingSecondaryState>(incallStateMachine->activatingSecondaryState_);
     bool result = activatingSecondaryState->StateProcess(event);
     EXPECT_EQ(result, true);
 }
@@ -374,12 +429,14 @@ HWTEST_F(CellularStateMachineTest, ActivatingStateProcess_002, Function | Medium
 {
     std::shared_ptr<IncallDataStateMachineTest> incallStateMachineTest = std::make_shared<IncallDataStateMachineTest>();
     std::shared_ptr<IncallDataStateMachine> incallStateMachine =
-        incallStateMachineTest->CreateIncallDataStateMachine(0);
+        incallStateMachineTest->CreateIncallDataStateMachine();
+    if (incallStateMachineTest->Init(TelCallStatus::CALL_STATUS_DIALING, 0) < 0) {
+        incallStateMachine = nullptr;
+    }
     auto event = AppExecFwk::InnerEvent::Get(-1);
-    incallStateMachine->Init(TelCallStatus::CALL_STATUS_DIALING);
     incallStateMachine->TransitionTo(incallStateMachine->activatingSecondaryState_);
     auto activatingSecondaryState =
-        static_cast<ActivatingSecondaryState *>(incallStateMachine->activatingSecondaryState_.GetRefPtr());
+        std::static_pointer_cast<ActivatingSecondaryState>(incallStateMachine->activatingSecondaryState_);
     bool result = activatingSecondaryState->StateProcess(event);
     EXPECT_EQ(result, false);
 }
@@ -393,12 +450,14 @@ HWTEST_F(CellularStateMachineTest, ActivatingSecondaryState_IncallDataStateMachi
 {
     std::shared_ptr<IncallDataStateMachineTest> incallStateMachineTest = std::make_shared<IncallDataStateMachineTest>();
     std::shared_ptr<IncallDataStateMachine> incallStateMachine =
-        incallStateMachineTest->CreateIncallDataStateMachine(0);
+        incallStateMachineTest->CreateIncallDataStateMachine();
+    if (incallStateMachineTest->Init(TelCallStatus::CALL_STATUS_DIALING, 0) < 0) {
+        incallStateMachine = nullptr;
+    }
     auto event = AppExecFwk::InnerEvent::Get(0);
-    incallStateMachine->Init(TelCallStatus::CALL_STATUS_DIALING);
     incallStateMachine->TransitionTo(incallStateMachine->activatingSecondaryState_);
     auto activatingSecondaryState =
-        static_cast<ActivatingSecondaryState *>(incallStateMachine->activatingSecondaryState_.GetRefPtr());
+        std::static_pointer_cast<ActivatingSecondaryState>(incallStateMachine->activatingSecondaryState_);
     incallStateMachine = nullptr;
     activatingSecondaryState->stateMachine_ = incallStateMachine;
     bool result = activatingSecondaryState->StateProcess(event);
@@ -415,12 +474,14 @@ HWTEST_F(CellularStateMachineTest, SecondaryActiveStateProcess_001, Function | M
 {
     std::shared_ptr<IncallDataStateMachineTest> incallStateMachineTest = std::make_shared<IncallDataStateMachineTest>();
     std::shared_ptr<IncallDataStateMachine> incallStateMachine =
-        incallStateMachineTest->CreateIncallDataStateMachine(0);
+        incallStateMachineTest->CreateIncallDataStateMachine();
+    if (incallStateMachineTest->Init(TelCallStatus::CALL_STATUS_DIALING, 0) < 0) {
+        incallStateMachine = nullptr;
+    }
     auto event = AppExecFwk::InnerEvent::Get(CellularDataEventCode::MSG_SM_INCALL_DATA_DATA_CONNECTED);
-    incallStateMachine->Init(TelCallStatus::CALL_STATUS_DIALING);
     incallStateMachine->TransitionTo(incallStateMachine->secondaryActiveState_);
     auto secondaryActiveState =
-        static_cast<SecondaryActiveState *>(incallStateMachine->secondaryActiveState_.GetRefPtr());
+        std::static_pointer_cast<SecondaryActiveState>(incallStateMachine->secondaryActiveState_);
     bool result = secondaryActiveState->StateProcess(event);
     EXPECT_EQ(result, false);
 }
@@ -434,12 +495,14 @@ HWTEST_F(CellularStateMachineTest, SecondaryActiveStateProcess_002, Function | M
 {
     std::shared_ptr<IncallDataStateMachineTest> incallStateMachineTest = std::make_shared<IncallDataStateMachineTest>();
     std::shared_ptr<IncallDataStateMachine> incallStateMachine =
-        incallStateMachineTest->CreateIncallDataStateMachine(0);
+        incallStateMachineTest->CreateIncallDataStateMachine();
+    if (incallStateMachineTest->Init(TelCallStatus::CALL_STATUS_DIALING, 0) < 0) {
+        incallStateMachine = nullptr;
+    }
     auto event = AppExecFwk::InnerEvent::Get(CellularDataEventCode::MSG_SM_INCALL_DATA_DATA_CONNECTED);
-    incallStateMachine->Init(TelCallStatus::CALL_STATUS_DIALING);
     incallStateMachine->TransitionTo(incallStateMachine->secondaryActiveState_);
     auto secondaryActiveState =
-        static_cast<SecondaryActiveState *>(incallStateMachine->secondaryActiveState_.GetRefPtr());
+        std::static_pointer_cast<SecondaryActiveState>(incallStateMachine->secondaryActiveState_);
     incallStateMachine = nullptr;
     secondaryActiveState->stateMachine_ = incallStateMachine;
     bool result = secondaryActiveState->StateProcess(event);
@@ -455,12 +518,14 @@ HWTEST_F(CellularStateMachineTest, SecondaryActiveStateProcess_003, Function | M
 {
     std::shared_ptr<IncallDataStateMachineTest> incallStateMachineTest = std::make_shared<IncallDataStateMachineTest>();
     std::shared_ptr<IncallDataStateMachine> incallStateMachine =
-        incallStateMachineTest->CreateIncallDataStateMachine(0);
+        incallStateMachineTest->CreateIncallDataStateMachine();
+    if (incallStateMachineTest->Init(TelCallStatus::CALL_STATUS_DIALING, 0) < 0) {
+        incallStateMachine = nullptr;
+    }
     auto event = AppExecFwk::InnerEvent::Get(CellularDataEventCode::MSG_SM_INCALL_DATA_DATA_CONNECTED);
-    incallStateMachine->Init(TelCallStatus::CALL_STATUS_DIALING);
     incallStateMachine->TransitionTo(incallStateMachine->secondaryActiveState_);
     auto secondaryActiveState =
-        static_cast<SecondaryActiveState *>(incallStateMachine->secondaryActiveState_.GetRefPtr());
+        std::static_pointer_cast<SecondaryActiveState>(incallStateMachine->secondaryActiveState_);
     secondaryActiveState->stateMachine_ = incallStateMachine;
     secondaryActiveState->eventIdFunMap_.clear();
     bool result = secondaryActiveState->StateProcess(event);
@@ -476,12 +541,14 @@ HWTEST_F(CellularStateMachineTest, SecondaryActiveState_ProcessCallEnded_001, Fu
 {
     std::shared_ptr<IncallDataStateMachineTest> incallStateMachineTest = std::make_shared<IncallDataStateMachineTest>();
     std::shared_ptr<IncallDataStateMachine> incallStateMachine =
-        incallStateMachineTest->CreateIncallDataStateMachine(0);
+        incallStateMachineTest->CreateIncallDataStateMachine();
+    if (incallStateMachineTest->Init(TelCallStatus::CALL_STATUS_DIALING, 0) < 0) {
+        incallStateMachine = nullptr;
+    }
     auto event = AppExecFwk::InnerEvent::Get(CellularDataEventCode::MSG_SM_INCALL_DATA_DATA_CONNECTED);
-    incallStateMachine->Init(TelCallStatus::CALL_STATUS_DIALING);
     incallStateMachine->TransitionTo(incallStateMachine->secondaryActiveState_);
     auto secondaryActiveState =
-        static_cast<SecondaryActiveState *>(incallStateMachine->secondaryActiveState_.GetRefPtr());
+        std::static_pointer_cast<SecondaryActiveState>(incallStateMachine->secondaryActiveState_);
     incallStateMachine = nullptr;
     secondaryActiveState->stateMachine_ = incallStateMachine;
     bool result = secondaryActiveState->ProcessCallEnded(event);
@@ -497,13 +564,15 @@ HWTEST_F(CellularStateMachineTest, SecondaryActiveState_ProcessCallEnded_002, Fu
 {
     std::shared_ptr<IncallDataStateMachineTest> incallStateMachineTest = std::make_shared<IncallDataStateMachineTest>();
     std::shared_ptr<IncallDataStateMachine> incallStateMachine =
-        incallStateMachineTest->CreateIncallDataStateMachine(0);
+        incallStateMachineTest->CreateIncallDataStateMachine();
+    if (incallStateMachineTest->Init(TelCallStatus::CALL_STATUS_DIALING, 0) < 0) {
+        incallStateMachine = nullptr;
+    }
     auto event = AppExecFwk::InnerEvent::Get(CellularDataEventCode::MSG_SM_INCALL_DATA_DATA_CONNECTED);
-    incallStateMachine->Init(TelCallStatus::CALL_STATUS_DIALING);
     incallStateMachine->TransitionTo(incallStateMachine->secondaryActiveState_);
     incallStateMachine->UpdateCallState(static_cast<int32_t>(TelCallStatus::CALL_STATUS_IDLE));
     auto secondaryActiveState =
-        static_cast<SecondaryActiveState *>(incallStateMachine->secondaryActiveState_.GetRefPtr());
+        std::static_pointer_cast<SecondaryActiveState>(incallStateMachine->secondaryActiveState_);
     secondaryActiveState->stateMachine_ = incallStateMachine;
     bool result = secondaryActiveState->ProcessCallEnded(event);
     EXPECT_EQ(result, PROCESSED);
@@ -521,12 +590,14 @@ HWTEST_F(CellularStateMachineTest, SecondaryActiveState_IncallDataStateMachine_0
 {
     std::shared_ptr<IncallDataStateMachineTest> incallStateMachineTest = std::make_shared<IncallDataStateMachineTest>();
     std::shared_ptr<IncallDataStateMachine> incallStateMachine =
-        incallStateMachineTest->CreateIncallDataStateMachine(0);
+        incallStateMachineTest->CreateIncallDataStateMachine();
+    if (incallStateMachineTest->Init(TelCallStatus::CALL_STATUS_DIALING, 0) < 0) {
+        incallStateMachine = nullptr;
+    }
     auto event = AppExecFwk::InnerEvent::Get(CellularDataEventCode::MSG_SM_INCALL_DATA_DATA_CONNECTED);
-    incallStateMachine->Init(TelCallStatus::CALL_STATUS_DIALING);
     incallStateMachine->TransitionTo(incallStateMachine->secondaryActiveState_);
     auto secondaryActiveState =
-        static_cast<SecondaryActiveState *>(incallStateMachine->secondaryActiveState_.GetRefPtr());
+        std::static_pointer_cast<SecondaryActiveState>(incallStateMachine->secondaryActiveState_);
     incallStateMachine = nullptr;
     secondaryActiveState->stateMachine_ = incallStateMachine;
     bool result = secondaryActiveState->ProcessCallEnded(event);
@@ -547,7 +618,7 @@ HWTEST_F(CellularStateMachineTest, InactiveStateBegin_001, Function | MediumTest
         cellularMachine = machine->CreateCellularDataConnect(0);
         cellularMachine->Init();
     }
-    auto inactive = static_cast<Inactive *>(cellularMachine->inActiveState_.GetRefPtr());
+    auto inactive = std::static_pointer_cast<Inactive>(cellularMachine->inActiveState_);
     inactive->deActiveApnTypeId_ = 0;
     inactive->SetStateMachine(cellularMachine);
     inactive->SetPdpErrorReason(PdpErrorReason::PDP_ERR_RETRY);
@@ -566,7 +637,7 @@ HWTEST_F(CellularStateMachineTest, InactiveStateProcess_002, Function | MediumTe
         cellularMachine = machine->CreateCellularDataConnect(0);
         cellularMachine->Init();
     }
-    auto inactive = static_cast<Inactive *>(cellularMachine->inActiveState_.GetRefPtr());
+    auto inactive = std::static_pointer_cast<Inactive>(cellularMachine->inActiveState_);
     inactive->stateMachine_ = cellularMachine;
     auto event = AppExecFwk::InnerEvent::Get(CellularDataEventCode::MSG_SM_DISCONNECT);
     bool result = inactive->StateProcess(event);
@@ -585,7 +656,7 @@ HWTEST_F(CellularStateMachineTest, InactiveStateProcess_003, Function | MediumTe
         cellularMachine = machine->CreateCellularDataConnect(0);
         cellularMachine->Init();
     }
-    auto inactive = static_cast<Inactive *>(cellularMachine->inActiveState_.GetRefPtr());
+    auto inactive = std::static_pointer_cast<Inactive>(cellularMachine->inActiveState_);
     inactive->SetStateMachine(cellularMachine);
     auto event = AppExecFwk::InnerEvent::Get(CellularDataEventCode::MSG_SM_DISCONNECT_ALL);
     bool result = inactive->StateProcess(event);
@@ -604,7 +675,7 @@ HWTEST_F(CellularStateMachineTest, Inactive_CellularDataStateMachine_001, Functi
         cellularMachine = machine->CreateCellularDataConnect(0);
         cellularMachine->Init();
     }
-    auto inactive = static_cast<Inactive *>(cellularMachine->inActiveState_.GetRefPtr());
+    auto inactive = std::static_pointer_cast<Inactive>(cellularMachine->inActiveState_);
     cellularMachine = nullptr;
     inactive->stateMachine_ = cellularMachine;
     auto event = AppExecFwk::InnerEvent::Get(CellularDataEventCode::MSG_SM_DISCONNECT_ALL);
@@ -625,7 +696,7 @@ HWTEST_F(CellularStateMachineTest, DefaultStateProcess_001, Function | MediumTes
         cellularMachine = machine->CreateCellularDataConnect(0);
         cellularMachine->Init();
     }
-    auto mDefault = static_cast<Default *>(cellularMachine->defaultState_.GetRefPtr());
+    auto mDefault = std::static_pointer_cast<Default>(cellularMachine->defaultState_);
     mDefault->stateMachine_ = cellularMachine;
     mDefault->eventIdFunMap_.clear();
     auto event = AppExecFwk::InnerEvent::Get(CellularDataEventCode::MSG_SM_CONNECT);
@@ -645,7 +716,7 @@ HWTEST_F(CellularStateMachineTest, DefaultStateProcess_002, Function | MediumTes
         cellularMachine = machine->CreateCellularDataConnect(0);
         cellularMachine->Init();
     }
-    auto mDefault = static_cast<Default *>(cellularMachine->defaultState_.GetRefPtr());
+    auto mDefault = std::static_pointer_cast<Default>(cellularMachine->defaultState_);
     cellularMachine = nullptr;
     mDefault->stateMachine_ = cellularMachine;
     mDefault->eventIdFunMap_.clear();
@@ -666,7 +737,7 @@ HWTEST_F(CellularStateMachineTest, DefaultProcessDisconnectDone_001, Function | 
         cellularMachine = machine->CreateCellularDataConnect(0);
         cellularMachine->Init();
     }
-    auto mDefault = static_cast<Default *>(cellularMachine->defaultState_.GetRefPtr());
+    auto mDefault = std::static_pointer_cast<Default>(cellularMachine->defaultState_);
     mDefault->stateMachine_ = cellularMachine;
     mDefault->eventIdFunMap_.clear();
     auto event = AppExecFwk::InnerEvent::Get(CellularDataEventCode::MSG_SM_CONNECT);
@@ -686,7 +757,7 @@ HWTEST_F(CellularStateMachineTest, DefaultProcessDisconnectDone_002, Function | 
         cellularMachine = machine->CreateCellularDataConnect(0);
         cellularMachine->Init();
     }
-    auto mDefault = static_cast<Default *>(cellularMachine->defaultState_.GetRefPtr());
+    auto mDefault = std::static_pointer_cast<Default>(cellularMachine->defaultState_);
     cellularMachine = nullptr;
     mDefault->stateMachine_ = cellularMachine;
     mDefault->eventIdFunMap_.clear();
@@ -707,7 +778,7 @@ HWTEST_F(CellularStateMachineTest, DefaultProcessDisconnectAllDone_001, Function
         cellularMachine = machine->CreateCellularDataConnect(0);
         cellularMachine->Init();
     }
-    auto mDefault = static_cast<Default *>(cellularMachine->defaultState_.GetRefPtr());
+    auto mDefault = std::static_pointer_cast<Default>(cellularMachine->defaultState_);
     mDefault->stateMachine_ = cellularMachine;
     auto event = AppExecFwk::InnerEvent::Get(CellularDataEventCode::MSG_SM_CONNECT);
     bool result = mDefault->ProcessDisconnectAllDone(event);
@@ -726,7 +797,7 @@ HWTEST_F(CellularStateMachineTest, DefaultProcessDisconnectAllDone_002, Function
         cellularMachine = machine->CreateCellularDataConnect(0);
         cellularMachine->Init();
     }
-    auto mDefault = static_cast<Default *>(cellularMachine->defaultState_.GetRefPtr());
+    auto mDefault = std::static_pointer_cast<Default>(cellularMachine->defaultState_);
     cellularMachine = nullptr;
     mDefault->stateMachine_ = cellularMachine;
     auto event = AppExecFwk::InnerEvent::Get(CellularDataEventCode::MSG_SM_CONNECT);
@@ -746,7 +817,7 @@ HWTEST_F(CellularStateMachineTest, DefaultProcessDataConnectionDrsOrRatChanged_0
         cellularMachine = machine->CreateCellularDataConnect(0);
         cellularMachine->Init();
     }
-    auto mDefault = static_cast<Default *>(cellularMachine->defaultState_.GetRefPtr());
+    auto mDefault = std::static_pointer_cast<Default>(cellularMachine->defaultState_);
     cellularMachine->TransitionTo(cellularMachine->activeState_);
     mDefault->stateMachine_ = cellularMachine;
     auto event = AppExecFwk::InnerEvent::Get(CellularDataEventCode::MSG_SM_CONNECT);
@@ -766,7 +837,7 @@ HWTEST_F(CellularStateMachineTest, DefaultProcessDataConnectionDrsOrRatChanged_0
         cellularMachine = machine->CreateCellularDataConnect(0);
         cellularMachine->Init();
     }
-    auto mDefault = static_cast<Default *>(cellularMachine->defaultState_.GetRefPtr());
+    auto mDefault = std::static_pointer_cast<Default>(cellularMachine->defaultState_);
     cellularMachine->TransitionTo(cellularMachine->activatingState_);
     mDefault->stateMachine_ = cellularMachine;
     auto event = AppExecFwk::InnerEvent::Get(CellularDataEventCode::MSG_SM_CONNECT);
@@ -786,7 +857,7 @@ HWTEST_F(CellularStateMachineTest, DefaultProcessDataConnectionDrsOrRatChanged_0
         cellularMachine = machine->CreateCellularDataConnect(0);
         cellularMachine->Init();
     }
-    auto mDefault = static_cast<Default *>(cellularMachine->defaultState_.GetRefPtr());
+    auto mDefault = std::static_pointer_cast<Default>(cellularMachine->defaultState_);
     cellularMachine->TransitionTo(cellularMachine->disconnectingState_);
     mDefault->stateMachine_ = cellularMachine;
     auto event = AppExecFwk::InnerEvent::Get(CellularDataEventCode::MSG_SM_CONNECT);
@@ -806,7 +877,7 @@ HWTEST_F(CellularStateMachineTest, DefaultProcessDataConnectionDrsOrRatChanged_0
         cellularMachine = machine->CreateCellularDataConnect(0);
         cellularMachine->Init();
     }
-    auto mDefault = static_cast<Default *>(cellularMachine->defaultState_.GetRefPtr());
+    auto mDefault = std::static_pointer_cast<Default>(cellularMachine->defaultState_);
     cellularMachine = nullptr;
     mDefault->stateMachine_ = cellularMachine;
     auto event = AppExecFwk::InnerEvent::Get(CellularDataEventCode::MSG_SM_CONNECT);
@@ -826,7 +897,7 @@ HWTEST_F(CellularStateMachineTest, Active_StateBegin_001, Function | MediumTest 
         cellularMachine = machine->CreateCellularDataConnect(0);
         cellularMachine->Init();
     }
-    auto active = static_cast<Active *>(cellularMachine->activeState_.GetRefPtr());
+    auto active = std::static_pointer_cast<Active>(cellularMachine->activeState_);
     active->stateMachine_ = cellularMachine;
     auto event = AppExecFwk::InnerEvent::Get(CellularDataEventCode::MSG_SM_CONNECT);
     active->StateBegin();
@@ -845,7 +916,7 @@ HWTEST_F(CellularStateMachineTest, Active_StateProcess_001, Function | MediumTes
         cellularMachine = machine->CreateCellularDataConnect(0);
         cellularMachine->Init();
     }
-    auto active = static_cast<Active *>(cellularMachine->activeState_.GetRefPtr());
+    auto active = std::static_pointer_cast<Active>(cellularMachine->activeState_);
     active->stateMachine_ = cellularMachine;
     auto event = AppExecFwk::InnerEvent::Get(CellularDataEventCode::MSG_SM_CONNECT);
     bool result = active->StateProcess(event);
@@ -864,7 +935,7 @@ HWTEST_F(CellularStateMachineTest, Active_StateProcess_002, Function | MediumTes
         cellularMachine = machine->CreateCellularDataConnect(0);
         cellularMachine->Init();
     }
-    auto active = static_cast<Active *>(cellularMachine->activeState_.GetRefPtr());
+    auto active = std::static_pointer_cast<Active>(cellularMachine->activeState_);
     active->stateMachine_ = cellularMachine;
     auto event = AppExecFwk::InnerEvent::Get(0);
     bool result = active->StateProcess(event);
@@ -883,7 +954,7 @@ HWTEST_F(CellularStateMachineTest, Active_StateProcess_003, Function | MediumTes
         cellularMachine = machine->CreateCellularDataConnect(0);
         cellularMachine->Init();
     }
-    auto active = static_cast<Active *>(cellularMachine->activeState_.GetRefPtr());
+    auto active = std::static_pointer_cast<Active>(cellularMachine->activeState_);
     cellularMachine = nullptr;
     active->stateMachine_ = cellularMachine;
     auto event = AppExecFwk::InnerEvent::Get(CellularDataEventCode::MSG_SM_CONNECT);
@@ -903,7 +974,7 @@ HWTEST_F(CellularStateMachineTest, Active_ProcessDisconnectDone_001, Function | 
         cellularMachine = machine->CreateCellularDataConnect(0);
         cellularMachine->Init();
     }
-    auto active = static_cast<Active *>(cellularMachine->activeState_.GetRefPtr());
+    auto active = std::static_pointer_cast<Active>(cellularMachine->activeState_);
     active->stateMachine_ = cellularMachine;
     auto event = AppExecFwk::InnerEvent::Get(0);
     event = nullptr;
@@ -923,7 +994,7 @@ HWTEST_F(CellularStateMachineTest, Active_ProcessDisconnectDone_002, Function | 
         cellularMachine = machine->CreateCellularDataConnect(0);
         cellularMachine->Init();
     }
-    auto active = static_cast<Active *>(cellularMachine->activeState_.GetRefPtr());
+    auto active = std::static_pointer_cast<Active>(cellularMachine->activeState_);
     active->stateMachine_ = cellularMachine;
     auto event = AppExecFwk::InnerEvent::Get(0);
     bool result = active->ProcessDisconnectDone(event);
@@ -942,7 +1013,7 @@ HWTEST_F(CellularStateMachineTest, Active_ProcessDisconnectAllDone_001, Function
         cellularMachine = machine->CreateCellularDataConnect(0);
         cellularMachine->Init();
     }
-    auto active = static_cast<Active *>(cellularMachine->activeState_.GetRefPtr());
+    auto active = std::static_pointer_cast<Active>(cellularMachine->activeState_);
     active->stateMachine_ = cellularMachine;
     auto event = AppExecFwk::InnerEvent::Get(0);
     event = nullptr;
@@ -962,7 +1033,7 @@ HWTEST_F(CellularStateMachineTest, Active_ProcessDisconnectAllDone_002, Function
         cellularMachine = machine->CreateCellularDataConnect(0);
         cellularMachine->Init();
     }
-    auto active = static_cast<Active *>(cellularMachine->activeState_.GetRefPtr());
+    auto active = std::static_pointer_cast<Active>(cellularMachine->activeState_);
     active->stateMachine_ = cellularMachine;
     auto event = AppExecFwk::InnerEvent::Get(0);
     bool result = active->ProcessDisconnectAllDone(event);
@@ -981,7 +1052,7 @@ HWTEST_F(CellularStateMachineTest, Active_ProcessDisconnectAllDone_003, Function
         cellularMachine = machine->CreateCellularDataConnect(0);
         cellularMachine->Init();
     }
-    auto active = static_cast<Active *>(cellularMachine->activeState_.GetRefPtr());
+    auto active = std::static_pointer_cast<Active>(cellularMachine->activeState_);
     cellularMachine->TransitionTo(cellularMachine->inActiveState_);
     active->stateMachine_ = cellularMachine;
     std::shared_ptr<DataDisconnectParams> dataDisconnectParams =
@@ -1003,7 +1074,7 @@ HWTEST_F(CellularStateMachineTest, Active_ProcessDisconnectAllDone_004, Function
         cellularMachine = machine->CreateCellularDataConnect(0);
         cellularMachine->Init();
     }
-    auto active = static_cast<Active *>(cellularMachine->activeState_.GetRefPtr());
+    auto active = std::static_pointer_cast<Active>(cellularMachine->activeState_);
     cellularMachine->inActiveState_ = nullptr;
     active->stateMachine_ = cellularMachine;
     std::shared_ptr<DataDisconnectParams> dataDisconnectParams =
@@ -1025,7 +1096,7 @@ HWTEST_F(CellularStateMachineTest, Active_ProcessLinkCapabilityChanged_001, Func
         cellularMachine = machine->CreateCellularDataConnect(0);
         cellularMachine->Init();
     }
-    auto active = static_cast<Active *>(cellularMachine->activeState_.GetRefPtr());
+    auto active = std::static_pointer_cast<Active>(cellularMachine->activeState_);
     active->stateMachine_ = cellularMachine;
     auto event = AppExecFwk::InnerEvent::Get(0);
     bool result = active->ProcessLinkCapabilityChanged(event);
@@ -1044,7 +1115,7 @@ HWTEST_F(CellularStateMachineTest, Active_ProcessLinkCapabilityChanged_002, Func
         cellularMachine = machine->CreateCellularDataConnect(0);
         cellularMachine->Init();
     }
-    auto active = static_cast<Active *>(cellularMachine->activeState_.GetRefPtr());
+    auto active = std::static_pointer_cast<Active>(cellularMachine->activeState_);
     cellularMachine = nullptr;
     active->stateMachine_ = cellularMachine;
     std::shared_ptr<DataLinkCapability> linkCapability = std::make_shared<DataLinkCapability>();
@@ -1065,7 +1136,7 @@ HWTEST_F(CellularStateMachineTest, Active_ProcessLinkCapabilityChanged_003, Func
         cellularMachine = machine->CreateCellularDataConnect(0);
         cellularMachine->Init();
     }
-    auto active = static_cast<Active *>(cellularMachine->activeState_.GetRefPtr());
+    auto active = std::static_pointer_cast<Active>(cellularMachine->activeState_);
     active->stateMachine_ = cellularMachine;
     std::shared_ptr<DataLinkCapability> linkCapability = std::make_shared<DataLinkCapability>();
     linkCapability->primaryUplinkKbps = 0;
@@ -1086,7 +1157,7 @@ HWTEST_F(CellularStateMachineTest, Active_ProcessLinkCapabilityChanged_004, Func
         cellularMachine = machine->CreateCellularDataConnect(0);
         cellularMachine->Init();
     }
-    auto active = static_cast<Active *>(cellularMachine->activeState_.GetRefPtr());
+    auto active = std::static_pointer_cast<Active>(cellularMachine->activeState_);
     active->stateMachine_ = cellularMachine;
     std::shared_ptr<DataLinkCapability> linkCapability = std::make_shared<DataLinkCapability>();
     linkCapability->primaryUplinkKbps = 1;
@@ -1108,7 +1179,7 @@ HWTEST_F(CellularStateMachineTest, Active_ProcessLinkCapabilityChanged_005, Func
         cellularMachine = machine->CreateCellularDataConnect(0);
         cellularMachine->Init();
     }
-    auto active = static_cast<Active *>(cellularMachine->activeState_.GetRefPtr());
+    auto active = std::static_pointer_cast<Active>(cellularMachine->activeState_);
     active->stateMachine_ = cellularMachine;
     std::shared_ptr<DataLinkCapability> linkCapability = std::make_shared<DataLinkCapability>();
     linkCapability->primaryUplinkKbps = 1;
@@ -1130,7 +1201,7 @@ HWTEST_F(CellularStateMachineTest, Active_ProcessDataConnectionComplete_001, Fun
         cellularMachine = machine->CreateCellularDataConnect(0);
         cellularMachine->Init();
     }
-    auto active = static_cast<Active *>(cellularMachine->activeState_.GetRefPtr());
+    auto active = std::static_pointer_cast<Active>(cellularMachine->activeState_);
     active->stateMachine_ = cellularMachine;
     auto event = AppExecFwk::InnerEvent::Get(0);
     bool result = active->ProcessDataConnectionComplete(event);
@@ -1149,7 +1220,7 @@ HWTEST_F(CellularStateMachineTest, Active_ProcessDataConnectionComplete_002, Fun
         cellularMachine = machine->CreateCellularDataConnect(0);
         cellularMachine->Init();
     }
-    auto active = static_cast<Active *>(cellularMachine->activeState_.GetRefPtr());
+    auto active = std::static_pointer_cast<Active>(cellularMachine->activeState_);
     cellularMachine = nullptr;
     active->stateMachine_ = cellularMachine;
     std::shared_ptr<SetupDataCallResultInfo> setupDataCallResultInfo = std::make_shared<SetupDataCallResultInfo>();
@@ -1170,7 +1241,7 @@ HWTEST_F(CellularStateMachineTest, Active_ProcessDataConnectionComplete_003, Fun
         cellularMachine = machine->CreateCellularDataConnect(0);
         cellularMachine->Init();
     }
-    auto active = static_cast<Active *>(cellularMachine->activeState_.GetRefPtr());
+    auto active = std::static_pointer_cast<Active>(cellularMachine->activeState_);
     active->stateMachine_ = cellularMachine;
     std::shared_ptr<SetupDataCallResultInfo> setupDataCallResultInfo = std::make_shared<SetupDataCallResultInfo>();
     auto event = AppExecFwk::InnerEvent::Get(0, setupDataCallResultInfo);
@@ -1190,7 +1261,7 @@ HWTEST_F(CellularStateMachineTest, Active_ProcessDataConnectionComplete_004, Fun
         cellularMachine = machine->CreateCellularDataConnect(0);
         cellularMachine->Init();
     }
-    auto active = static_cast<Active *>(cellularMachine->activeState_.GetRefPtr());
+    auto active = std::static_pointer_cast<Active>(cellularMachine->activeState_);
     cellularMachine->stateMachineEventHandler_ = nullptr;
     active->stateMachine_ = cellularMachine;
     std::shared_ptr<SetupDataCallResultInfo> setupDataCallResultInfo = std::make_shared<SetupDataCallResultInfo>();
@@ -1211,7 +1282,7 @@ HWTEST_F(CellularStateMachineTest, Active_ProcessNrStateChanged_001, Function | 
         cellularMachine = machine->CreateCellularDataConnect(0);
         cellularMachine->Init();
     }
-    auto active = static_cast<Active *>(cellularMachine->activeState_.GetRefPtr());
+    auto active = std::static_pointer_cast<Active>(cellularMachine->activeState_);
     active->stateMachine_ = cellularMachine;
     auto event = AppExecFwk::InnerEvent::Get(CellularDataEventCode::MSG_SM_CONNECT);
     bool result = active->ProcessNrStateChanged(event);
@@ -1230,7 +1301,7 @@ HWTEST_F(CellularStateMachineTest, Active_ProcessNrStateChanged_002, Function | 
         cellularMachine = machine->CreateCellularDataConnect(0);
         cellularMachine->Init();
     }
-    auto active = static_cast<Active *>(cellularMachine->activeState_.GetRefPtr());
+    auto active = std::static_pointer_cast<Active>(cellularMachine->activeState_);
     cellularMachine = nullptr;
     active->stateMachine_ = cellularMachine;
     auto event = AppExecFwk::InnerEvent::Get(CellularDataEventCode::MSG_SM_CONNECT);
@@ -1250,7 +1321,7 @@ HWTEST_F(CellularStateMachineTest, Active_ProcessNrFrequencyChanged_001, Functio
         cellularMachine = machine->CreateCellularDataConnect(0);
         cellularMachine->Init();
     }
-    auto active = static_cast<Active *>(cellularMachine->activeState_.GetRefPtr());
+    auto active = std::static_pointer_cast<Active>(cellularMachine->activeState_);
     cellularMachine = nullptr;
     active->stateMachine_ = cellularMachine;
     auto event = AppExecFwk::InnerEvent::Get(CellularDataEventCode::MSG_SM_CONNECT);
@@ -1270,7 +1341,7 @@ HWTEST_F(CellularStateMachineTest, Active_ProcessLostConnection_001, Function | 
         cellularMachine = machine->CreateCellularDataConnect(0);
         cellularMachine->Init();
     }
-    auto active = static_cast<Active *>(cellularMachine->activeState_.GetRefPtr());
+    auto active = std::static_pointer_cast<Active>(cellularMachine->activeState_);
     cellularMachine->TransitionTo(cellularMachine->inActiveState_);
     active->stateMachine_ = cellularMachine;
     auto event = AppExecFwk::InnerEvent::Get(0);
@@ -1290,7 +1361,7 @@ HWTEST_F(CellularStateMachineTest, Active_ProcessLostConnection_002, Function | 
         cellularMachine = machine->CreateCellularDataConnect(0);
         cellularMachine->Init();
     }
-    auto active = static_cast<Active *>(cellularMachine->activeState_.GetRefPtr());
+    auto active = std::static_pointer_cast<Active>(cellularMachine->activeState_);
     cellularMachine->inActiveState_ = nullptr;
     active->stateMachine_ = cellularMachine;
     auto event = AppExecFwk::InnerEvent::Get(0);
@@ -1310,11 +1381,11 @@ HWTEST_F(CellularStateMachineTest, Active_ProcessDataConnectionRoamOn_001, Funct
         cellularMachine = machine->CreateCellularDataConnect(0);
         cellularMachine->Init();
     }
-    auto active = static_cast<Active *>(cellularMachine->activeState_.GetRefPtr());
+    auto active = std::static_pointer_cast<Active>(cellularMachine->activeState_);
     active->stateMachine_ = cellularMachine;
     auto event = AppExecFwk::InnerEvent::Get(CellularDataEventCode::MSG_SM_CONNECT);
     bool result = active->ProcessDataConnectionRoamOn(event);
-    EXPECT_EQ(result, true);
+    EXPECT_TRUE(result);
 }
 
 /**
@@ -1329,7 +1400,7 @@ HWTEST_F(CellularStateMachineTest, Active_ProcessDataConnectionRoamOff_001, Func
         cellularMachine = machine->CreateCellularDataConnect(0);
         cellularMachine->Init();
     }
-    auto active = static_cast<Active *>(cellularMachine->activeState_.GetRefPtr());
+    auto active = std::static_pointer_cast<Active>(cellularMachine->activeState_);
     active->stateMachine_ = cellularMachine;
     auto event = AppExecFwk::InnerEvent::Get(CellularDataEventCode::MSG_SM_CONNECT);
     bool result = active->ProcessDataConnectionRoamOff(event);
@@ -1348,7 +1419,7 @@ HWTEST_F(CellularStateMachineTest, ProcessDataConnectionVoiceCallStartedOrEnded_
         cellularMachine = machine->CreateCellularDataConnect(0);
         cellularMachine->Init();
     }
-    auto active = static_cast<Active *>(cellularMachine->activeState_.GetRefPtr());
+    auto active = std::static_pointer_cast<Active>(cellularMachine->activeState_);
     active->stateMachine_ = cellularMachine;
     auto event = AppExecFwk::InnerEvent::Get(CellularDataEventCode::MSG_SM_CONNECT);
     bool result = active->ProcessDataConnectionVoiceCallStartedOrEnded(event);
@@ -1770,7 +1841,11 @@ HWTEST_F(CellularStateMachineTest, IncallDataStateMachine_IsSecondaryCanActiveDa
 {
     std::shared_ptr<IncallDataStateMachineTest> incallStateMachineTest = std::make_shared<IncallDataStateMachineTest>();
     std::shared_ptr<IncallDataStateMachine> incallStateMachine =
-        incallStateMachineTest->CreateIncallDataStateMachine(0);
+        incallStateMachineTest->CreateIncallDataStateMachine();
+    incallStateMachine->slotId_ = 0;
+    sptr<ApnManager> apnManager = std::make_unique<ApnManager>().release();
+    incallStateMachine->apnManager_ = apnManager;
+    incallStateMachine->cellularDataHandler_ = std::weak_ptr<TelEventHandler>(std::static_pointer_cast<TelEventHandler>(incallStateMachineTest));
     EXPECT_CALL(*mockSimManager, GetDsdsMode(_)).Times(AtLeast(1))
         .WillOnce([](int32_t &dsdsMode) {
             dsdsMode = static_cast<int32_t>(DsdsMode::DSDS_MODE_V3);
@@ -1789,7 +1864,11 @@ HWTEST_F(CellularStateMachineTest, IncallDataStateMachine_IsSecondaryCanActiveDa
 {
     std::shared_ptr<IncallDataStateMachineTest> incallStateMachineTest = std::make_shared<IncallDataStateMachineTest>();
     std::shared_ptr<IncallDataStateMachine> incallStateMachine =
-        incallStateMachineTest->CreateIncallDataStateMachine(0);
+        incallStateMachineTest->CreateIncallDataStateMachine();
+    incallStateMachine->slotId_ = 0;
+    sptr<ApnManager> apnManager = std::make_unique<ApnManager>().release();
+    incallStateMachine->apnManager_ = apnManager;
+    incallStateMachine->cellularDataHandler_ = std::weak_ptr<TelEventHandler>(std::static_pointer_cast<TelEventHandler>(incallStateMachineTest));
     EXPECT_CALL(*mockSimManager, GetDsdsMode(_)).Times(AtLeast(1))
         .WillOnce([](int32_t &dsdsMode) {
             dsdsMode = static_cast<int32_t>(DsdsMode::DSDS_MODE_V2);
@@ -1820,7 +1899,11 @@ HWTEST_F(CellularStateMachineTest, IncallDataStateMachine_IsSecondaryCanActiveDa
 {
     std::shared_ptr<IncallDataStateMachineTest> incallStateMachineTest = std::make_shared<IncallDataStateMachineTest>();
     std::shared_ptr<IncallDataStateMachine> incallStateMachine =
-        incallStateMachineTest->CreateIncallDataStateMachine(0);
+        incallStateMachineTest->CreateIncallDataStateMachine();
+    incallStateMachine->slotId_ = 0;
+    sptr<ApnManager> apnManager = std::make_unique<ApnManager>().release();
+    incallStateMachine->apnManager_ = apnManager;
+    incallStateMachine->cellularDataHandler_ = std::weak_ptr<TelEventHandler>(std::static_pointer_cast<TelEventHandler>(incallStateMachineTest));
     EXPECT_CALL(*mockSimManager, GetDsdsMode(_)).Times(AtLeast(1))
         .WillOnce([](int32_t &dsdsMode) {
             dsdsMode = static_cast<int32_t>(DsdsMode::DSDS_MODE_V2);
@@ -1844,7 +1927,11 @@ HWTEST_F(CellularStateMachineTest, IncallDataStateMachine_IsSecondaryCanActiveDa
 {
     std::shared_ptr<IncallDataStateMachineTest> incallStateMachineTest = std::make_shared<IncallDataStateMachineTest>();
     std::shared_ptr<IncallDataStateMachine> incallStateMachine =
-        incallStateMachineTest->CreateIncallDataStateMachine(0);
+        incallStateMachineTest->CreateIncallDataStateMachine();
+    incallStateMachine->slotId_ = 0;
+    sptr<ApnManager> apnManager = std::make_unique<ApnManager>().release();
+    incallStateMachine->apnManager_ = apnManager;
+    incallStateMachine->cellularDataHandler_ = std::weak_ptr<TelEventHandler>(std::static_pointer_cast<TelEventHandler>(incallStateMachineTest));
     EXPECT_CALL(*mockSimManager, GetDsdsMode(_)).Times(AtLeast(1))
         .WillOnce([](int32_t &dsdsMode) {
             dsdsMode = static_cast<int32_t>(DsdsMode::DSDS_MODE_V2);
@@ -1887,7 +1974,11 @@ HWTEST_F(CellularStateMachineTest, IncallDataStateMachine_IsSecondaryCanActiveDa
 {
     std::shared_ptr<IncallDataStateMachineTest> incallStateMachineTest = std::make_shared<IncallDataStateMachineTest>();
     std::shared_ptr<IncallDataStateMachine> incallStateMachine =
-        incallStateMachineTest->CreateIncallDataStateMachine(0);
+        incallStateMachineTest->CreateIncallDataStateMachine();
+    incallStateMachine->slotId_ = 0;
+    sptr<ApnManager> apnManager = std::make_unique<ApnManager>().release();
+    incallStateMachine->apnManager_ = apnManager;
+    incallStateMachine->cellularDataHandler_ = std::weak_ptr<TelEventHandler>(std::static_pointer_cast<TelEventHandler>(incallStateMachineTest));
     EXPECT_CALL(*mockSimManager, GetDsdsMode(_)).Times(AtLeast(1))
         .WillOnce([](int32_t &dsdsMode) {
             dsdsMode = static_cast<int32_t>(DsdsMode::DSDS_MODE_V2);
@@ -1930,7 +2021,11 @@ HWTEST_F(CellularStateMachineTest, IncallDataStateMachine_IsSecondaryCanActiveDa
 {
     std::shared_ptr<IncallDataStateMachineTest> incallStateMachineTest = std::make_shared<IncallDataStateMachineTest>();
     std::shared_ptr<IncallDataStateMachine> incallStateMachine =
-        incallStateMachineTest->CreateIncallDataStateMachine(0);
+        incallStateMachineTest->CreateIncallDataStateMachine();
+    incallStateMachine->slotId_ = 0;
+    sptr<ApnManager> apnManager = std::make_unique<ApnManager>().release();
+    incallStateMachine->apnManager_ = apnManager;
+    incallStateMachine->cellularDataHandler_ = std::weak_ptr<TelEventHandler>(std::static_pointer_cast<TelEventHandler>(incallStateMachineTest));
     EXPECT_CALL(*mockSimManager, GetDsdsMode(_)).Times(AtLeast(1))
         .WillOnce([](int32_t &dsdsMode) {
             dsdsMode = static_cast<int32_t>(DsdsMode::DSDS_MODE_V2);
@@ -1980,7 +2075,11 @@ HWTEST_F(CellularStateMachineTest, IncallDataStateMachine_IsSecondaryCanActiveDa
 {
     std::shared_ptr<IncallDataStateMachineTest> incallStateMachineTest = std::make_shared<IncallDataStateMachineTest>();
     std::shared_ptr<IncallDataStateMachine> incallStateMachine =
-        incallStateMachineTest->CreateIncallDataStateMachine(0);
+        incallStateMachineTest->CreateIncallDataStateMachine();
+    incallStateMachine->slotId_ = 0;
+    sptr<ApnManager> apnManager = std::make_unique<ApnManager>().release();
+    incallStateMachine->apnManager_ = apnManager;
+    incallStateMachine->cellularDataHandler_ = std::weak_ptr<TelEventHandler>(std::static_pointer_cast<TelEventHandler>(incallStateMachineTest));
     EXPECT_CALL(*mockSimManager, GetDsdsMode(_)).Times(AtLeast(1))
         .WillOnce([](int32_t &dsdsMode) {
             dsdsMode = static_cast<int32_t>(DsdsMode::DSDS_MODE_V2);
@@ -2158,7 +2257,7 @@ HWTEST_F(CellularStateMachineTest, Default_ProcessUpdateNetworkInfo_001, Functio
             return 0;
         });
     }
-    auto defaultState = static_cast<Default *>(cellularMachine->defaultState_.GetRefPtr());
+    auto defaultState = std::static_pointer_cast<Default>(cellularMachine->defaultState_);
     defaultState->stateMachine_ = cellularMachine;
     auto event = AppExecFwk::InnerEvent::Get(CellularDataEventCode::MSG_SM_UPDATE_NETWORK_INFO);
     bool result = defaultState->ProcessUpdateNetworkInfo(event);
@@ -2254,7 +2353,7 @@ HWTEST_F(CellularStateMachineTest, OnInterfaceLinkStateChanged_001, Function | M
     dataCallInfo.reason = 1;
     dataCallInfo.netPortName = "rmnet0";
     cellularMachine->UpdateNetworkInfo(dataCallInfo);
-    auto active = static_cast<Active *>(cellularMachine->activeState_.GetRefPtr());
+    auto active = std::static_pointer_cast<Active>(cellularMachine->activeState_);
     cellularMachine->TransitionTo(cellularMachine->inActiveState_);
     active->stateMachine_ = cellularMachine;
     std::shared_ptr<DataDisconnectParams> dataDisconnectParams =

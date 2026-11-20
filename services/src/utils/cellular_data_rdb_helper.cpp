@@ -95,13 +95,17 @@ bool CellularDataRdbHelper::ResetApns(int32_t slotId)
 }
 
 bool CellularDataRdbHelper::QueryApns(
-    const std::string &mcc, const std::string &mnc, std::vector<PdpProfile> &apnVec, int32_t slotId)
+    const std::string &mcc, const std::string &mnc, std::vector<PdpProfile> &apnVec, int32_t slotId,
+    std::string &errMsg)
 {
     std::shared_ptr<DataShare::DataShareHelper> dataShareHelper = CreateDataAbilityHelper(DB_CONNECT_MAX_WAIT_TIME);
+    // LCOV_EXCL_START
     if (dataShareHelper == nullptr) {
         TELEPHONY_LOGE("dataShareHelper is null");
+        errMsg = "dataShareHelper is null";
         return false;
     }
+    // LCOV_EXCL_STOP
     std::vector<std::string> columns;
     DataShare::DataSharePredicates predicates;
     predicates.EqualTo(PdpProfileData::MCCMNC, mcc + mnc);
@@ -109,12 +113,21 @@ bool CellularDataRdbHelper::QueryApns(
     Uri cellularDataUri(std::string(CELLULAR_DATA_RDB_SELECTION) + "?simId=" + std::to_string(simId));
     std::shared_ptr<DataShare::DataShareResultSet> result =
         dataShareHelper->Query(cellularDataUri, predicates, columns);
+    // LCOV_EXCL_START
     if (result == nullptr) {
         TELEPHONY_LOGE("query apns error");
         dataShareHelper->Release();
+        errMsg = "query apns error";
         return false;
     }
+    // LCOV_EXCL_STOP
     ReadApnResult(result, apnVec);
+    // LCOV_EXCL_START
+    if (apnVec.size() == 0) {
+        TELEPHONY_LOGE("read apn result empty");
+        errMsg = "read apn result empty";
+    }
+    // LCOV_EXCL_STOP
     result->Close();
     dataShareHelper->Release();
     return true;
@@ -197,8 +210,12 @@ void CellularDataRdbHelper::ReadApnResult(
     for (int i = 0; i < rowCnt; ++i) {
         PdpProfile apnBean;
         MakePdpProfile(result, i, apnBean);
-        if (apnBean.mvnoType.empty()) {
+        // 对于非MVNO类型或用户编辑的MVNO类型，都添加到列表
+        if (apnBean.mvnoType.empty() || apnBean.edited != 0) {
             apnVec.push_back(apnBean);
+        } else {
+            TELEPHONY_LOGD("Skip mvno apn: profileId=%{public}d, mvnoType=%{public}s",
+                apnBean.profileId, apnBean.mvnoType.c_str());
         }
     }
 }

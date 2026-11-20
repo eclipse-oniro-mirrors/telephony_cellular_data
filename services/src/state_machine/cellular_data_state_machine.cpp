@@ -135,7 +135,7 @@ void CellularDataStateMachine::DoConnect(const DataConnectionParams &connectionP
     int32_t radioTech = static_cast<int32_t>(RadioTech::RADIO_TECHNOLOGY_INVALID);
     CoreManagerInner::GetInstance().GetPsRadioTech(slotId, radioTech);
     ActivateDataParam activeDataParam;
-    activeDataParam.param = connectId_;
+    activeDataParam.param = connectId_.load();
     activeDataParam.radioTechnology = radioTech;
     activeDataParam.allowRoaming = connectionParams.GetRoamingState();
     activeDataParam.isRoaming = connectionParams.GetUserDataRoaming();
@@ -167,7 +167,7 @@ void CellularDataStateMachine::DoConnect(const DataConnectionParams &connectionP
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch())
             .count();
     stateMachineEventHandler_->SendEvent(
-        CellularDataEventCode::MSG_CONNECT_TIMEOUT_CHECK, connectId_, CONNECTION_TIMEOUT);
+        CellularDataEventCode::MSG_CONNECT_TIMEOUT_CHECK, connectId_.load(), CONNECTION_TIMEOUT);
 }
 
 void CellularDataStateMachine::FreeConnection(const DataDisconnectParams &params)
@@ -178,7 +178,7 @@ void CellularDataStateMachine::FreeConnection(const DataDisconnectParams &params
         "Slot%{public}d: Deactivate PDP context cid:%{public}d type:%{public}s id:%{public}d",
         slotId, cid_, params.GetApnType().c_str(), apnId);
     DeactivateDataParam deactivateDataParam;
-    deactivateDataParam.param = connectId_;
+    deactivateDataParam.param = connectId_.load();
     deactivateDataParam.cid = cid_;
     deactivateDataParam.reason = static_cast<int32_t>(params.GetReason());
     int32_t result = CoreManagerInner::GetInstance().DeactivatePdpContext(slotId,
@@ -193,7 +193,7 @@ void CellularDataStateMachine::FreeConnection(const DataDisconnectParams &params
         return;
     }
     stateMachineEventHandler_->SendEvent(
-        CellularDataEventCode::MSG_DISCONNECT_TIMEOUT_CHECK, connectId_, DISCONNECTION_TIMEOUT);
+        CellularDataEventCode::MSG_DISCONNECT_TIMEOUT_CHECK, connectId_.load(), DISCONNECTION_TIMEOUT);
 }
 
 int32_t CellularDataStateMachine::NetInterfaceCallback::OnInterfaceLinkStateChanged(const std::string &ifName, bool up)
@@ -220,10 +220,10 @@ int32_t CellularDataStateMachine::OnInterfaceLinkStateChanged(const std::string 
             return 0;
         }
         if (stateMachineEventHandler_->HasInnerEvent(CellularDataEventCode::MSG_DISCONNECT_TIMEOUT_CHECK)) {
-            TELEPHONY_LOGI("connectId_:%{public}d", connectId_);
+            TELEPHONY_LOGI("connectId_:%{public}d", connectId_.load());
             stateMachineEventHandler_->RemoveEvent(CellularDataEventCode::MSG_DISCONNECT_TIMEOUT_CHECK);
             stateMachineEventHandler_->SendEvent(
-                CellularDataEventCode::MSG_DISCONNECT_TIMEOUT_CHECK, connectId_, INTERFACE_DOWN_TIMEOUT);
+                CellularDataEventCode::MSG_DISCONNECT_TIMEOUT_CHECK, connectId_.load(), INTERFACE_DOWN_TIMEOUT);
         }
     }
     return 0;
@@ -236,16 +236,16 @@ bool CellularDataStateMachine::operator==(const CellularDataStateMachine &stateM
 
 void CellularDataStateMachine::Init()
 {
-    activeState_ = std::make_unique<Active>(
-        std::weak_ptr<CellularDataStateMachine>(shared_from_this()), "Active").release();
-    inActiveState_ = std::make_unique<Inactive>(
-        std::weak_ptr<CellularDataStateMachine>(shared_from_this()), "Inactive").release();
-    activatingState_ = std::make_unique<Activating>(
-        std::weak_ptr<CellularDataStateMachine>(shared_from_this()), "Activating").release();
-    disconnectingState_ = std::make_unique<Disconnecting>(
-        std::weak_ptr<CellularDataStateMachine>(shared_from_this()), "Disconnecting").release();
-    defaultState_ = std::make_unique<Default>(
-        std::weak_ptr<CellularDataStateMachine>(shared_from_this()), "Default").release();
+    activeState_ = std::make_shared<Active>(
+        std::weak_ptr<CellularDataStateMachine>(shared_from_this()), "Active");
+    inActiveState_ = std::make_shared<Inactive>(
+        std::weak_ptr<CellularDataStateMachine>(shared_from_this()), "Inactive");
+    activatingState_ = std::make_shared<Activating>(
+        std::weak_ptr<CellularDataStateMachine>(shared_from_this()), "Activating");
+    disconnectingState_ = std::make_shared<Disconnecting>(
+        std::weak_ptr<CellularDataStateMachine>(shared_from_this()), "Disconnecting");
+    defaultState_ = std::make_shared<Default>(
+        std::weak_ptr<CellularDataStateMachine>(shared_from_this()), "Default");
     netSupplierInfo_ = std::make_unique<NetSupplierInfo>().release();
     netLinkInfo_ = std::make_unique<NetLinkInfo>().release();
     if (activeState_ == nullptr || inActiveState_ == nullptr || activatingState_ == nullptr ||
@@ -267,12 +267,12 @@ void CellularDataStateMachine::Init()
     StateMachine::Start();
 }
 
-void CellularDataStateMachine::SetCurrentState(const sptr<State> &&state)
+void CellularDataStateMachine::SetCurrentState(std::shared_ptr<State> state)
 {
-    currentState_ = std::move(state);
+    currentState_ = state;
 }
 
-sptr<State> CellularDataStateMachine::GetCurrentState() const
+std::shared_ptr<State> CellularDataStateMachine::GetCurrentState() const
 {
     return currentState_;
 }
@@ -584,8 +584,9 @@ void CellularDataStateMachine::GetNetworkSlicePara(const DataConnectionParams& c
         apn->attr_.sscMode_ = sscMode;
         if (!snssai.empty()) {
             std::fill(apn->attr_.snssai_, apn->attr_.snssai_ + ApnItem::ALL_APN_ITEM_CHAR_LENGTH, '\0');
-            std::copy(snssai.begin(), snssai.end(), apn->attr_.snssai_);
-            apn->attr_.snssai_[std::min((int)snssai.size(), ApnItem::ALL_APN_ITEM_CHAR_LENGTH - 1)] = '\0';
+            size_t len = std::min(snssai.size(), static_cast<size_t>(ApnItem::ALL_APN_ITEM_CHAR_LENGTH - 1));
+            std::copy(snssai.begin(), snssai.begin() + len, apn->attr_.snssai_);
+            apn->attr_.snssai_[len] = '\0';
         }
         TELEPHONY_LOGI("GetRouteSelectionDescriptorByDNN snssai = %{public}s, sscmode = %{public}d",
             snssai.c_str(), sscMode);
@@ -601,27 +602,41 @@ void CellularDataStateMachine::FillRSDFromNetCap(
             networkSliceParas["sscmode"].size(), sscMode);
         apn->attr_.sscMode_ = sscMode;
     }
+
+    constexpr size_t BUF_SIZE = ApnItem::ALL_APN_ITEM_CHAR_LENGTH;
+    constexpr size_t MAX_COPY = BUF_SIZE - 1;
+
     if (networkSliceParas["snssai"] != "") {
         std::string snssai = networkSliceParas["snssai"];
-        std::fill(apn->attr_.snssai_, apn->attr_.snssai_ + ApnItem::ALL_APN_ITEM_CHAR_LENGTH, '\0');
-        std::copy(snssai.begin(), snssai.end(), apn->attr_.snssai_);
-        apn->attr_.snssai_[std::min((int)snssai.size(), ApnItem::ALL_APN_ITEM_CHAR_LENGTH - 1)] = '\0';
+        std::fill(apn->attr_.snssai_, apn->attr_.snssai_ + BUF_SIZE, '\0');
+        size_t len = std::min(snssai.size(), MAX_COPY);
+        std::copy(snssai.begin(), snssai.begin() + len, apn->attr_.snssai_);
+        apn->attr_.snssai_[len] = '\0';
     }
     if (networkSliceParas["dnn"] != "") {
         std::string dnn = networkSliceParas["dnn"];
-        std::fill(apn->attr_.apn_, apn->attr_.apn_ + ApnItem::ALL_APN_ITEM_CHAR_LENGTH, '\0');
-        std::copy(dnn.begin(), dnn.end(), apn->attr_.apn_);
-        apn->attr_.apn_[std::min((int)dnn.size(), ApnItem::ALL_APN_ITEM_CHAR_LENGTH - 1)] = '\0';
+        std::fill(apn->attr_.apn_, apn->attr_.apn_ + BUF_SIZE, '\0');
+        size_t len = std::min(dnn.size(), MAX_COPY);
+        std::copy(dnn.begin(), dnn.begin() + len, apn->attr_.apn_);
+        apn->attr_.apn_[len] = '\0';
     }
     if (networkSliceParas["pdusessiontype"] != "0") {
         std::string pdusessiontype = networkSliceParas["pdusessiontype"];
-        std::fill(apn->attr_.protocol_, apn->attr_.protocol_ + ApnItem::ALL_APN_ITEM_CHAR_LENGTH, '\0');
-        std::copy(pdusessiontype.begin(), pdusessiontype.end(), apn->attr_.protocol_);
-        apn->attr_.apn_[std::min((int)pdusessiontype.size(), ApnItem::ALL_APN_ITEM_CHAR_LENGTH - 1)] = '\0';
+        std::fill(apn->attr_.protocol_, apn->attr_.protocol_ + BUF_SIZE, '\0');
+        size_t len = std::min(pdusessiontype.size(), MAX_COPY);
+        std::copy(pdusessiontype.begin(), pdusessiontype.begin() + len, apn->attr_.protocol_);
+        apn->attr_.protocol_[len] = '\0';
     }
     TELEPHONY_LOGI("FillRSD: snssai = %{public}s, sscmode = %{public}s, dnn = %{public}s, pdusession = %{public}s",
         networkSliceParas["snssai"].c_str(), networkSliceParas["sscmode"].c_str(), networkSliceParas["dnn"].c_str(),
         networkSliceParas["pdusessiontype"].c_str());
+}
+
+void CellularDataStateMachine::RestartRadio()
+{
+    TELEPHONY_LOGI("RestartRadio");
+    CoreManagerInner::GetInstance().SetRadioState(GetSlotId(), RadioEvent::RADIO_OFF, CORE_SERVICE_POWER_OFF, 0,
+        nullptr);
 }
 } // namespace Telephony
 } // namespace OHOS

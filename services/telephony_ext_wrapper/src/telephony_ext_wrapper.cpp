@@ -16,6 +16,7 @@
 #include <dlfcn.h>
 #include "telephony_ext_wrapper.h"
 #include "telephony_log_wrapper.h"
+#include "parameters.h"
 
 namespace OHOS {
 namespace Telephony {
@@ -62,28 +63,19 @@ void TelephonyExtWrapper::InitTelephonyExtWrapperForCellularData()
     InitDataEndSelfCure();
     InitTelephonyExtForCustomization();
     InitSendDataSwitchChangeInfo();
-    InitIsAllCellularDataAllowed();
     InitIsDualCellularCardAllowed();
+    InitIsDistributedCellularEnabledForSlot();
     InitHandleDendFailcause();
     InitConvertPdpError();
     InitRestartRadioIfRequired();
     InitSendApnNeedRetryInfo();
-    InitJudgeOtherRequestHolding();
     InitCreateDcApnItemExt();
     InitReregisterNetwork();
     InitIsVirtualModemConnected();
     InitIsDcCellularDataAllowed();
-}
-
-void TelephonyExtWrapper::InitJudgeOtherRequestHolding()
-{
-    judgeOtherRequestHolding_ =
-        (JUDGE_OTHER_REQUEST_HOLDING)dlsym(telephonyExtWrapperHandle_, "JudgeOtherRequestHolding");
-    if (judgeOtherRequestHolding_ == nullptr) {
-        TELEPHONY_LOGE("telephony ext wrapper symbol JudgeOtherRequestHolding failed, error: %{public}s", dlerror());
-        return;
-    }
-    TELEPHONY_LOGD("telephony ext wrapper init JudgeOtherRequestHolding success");
+    InitIsVirtualModemSlot();
+    InitReportEventToChr();
+    InitSendCellularDataSlotChangeInfo();
 }
 
 void TelephonyExtWrapper::InitDataEndSelfCure()
@@ -130,7 +122,7 @@ void TelephonyExtWrapper::InitTelephonyExtWrapperForVSim()
     createAllApnItemExt_ = (CREATE_ALL_APN_ITEM_EXT) dlsym(telephonyVSimWrapperHandle_, "CreateAllApnItemExt");
     isCardAllowData_ = (IS_CARD_ALLOW_DATA) dlsym(telephonyVSimWrapperHandle_, "IsCardAllowData");
     isVSimEnabled_ = (IS_VSIM_ENABLED) dlsym(telephonyVSimWrapperHandle_, "IsVSimEnabled");
-    isVSimInDisableProcess_ = (IS_VSIM_ENABLED) dlsym(telephonyVSimWrapperHandle_, "IsVSimInDisableProcess");
+    isVSimInDisableProcess_ = (IS_VSIM_IN_DISABLE_PROCESS) dlsym(telephonyVSimWrapperHandle_, "IsVSimInDisableProcess");
 
     bool hasFuncNull = (getVSimSlotId_ == nullptr || createAllApnItemExt_ == nullptr || isCardAllowData_ == nullptr ||
         isVSimEnabled_ == nullptr);
@@ -152,17 +144,6 @@ void TelephonyExtWrapper::InitSendDataSwitchChangeInfo()
     TELEPHONY_LOGD("telephony ext wrapper init SendDataSwitchChangeInfo success");
 }
 
-void TelephonyExtWrapper::InitIsAllCellularDataAllowed()
-{
-    isAllCellularDataAllowed_ =
-        (IS_ALL_CELLULAR_DATA_ALLOWED)dlsym(telephonyExtWrapperHandle_, "IsAllCellularDataAllowed");
-    if (isAllCellularDataAllowed_ == nullptr) {
-        TELEPHONY_LOGE("telephony ext wrapper symbol IsAllCellularDataAllowed failed, error: %{public}s", dlerror());
-        return;
-    }
-    TELEPHONY_LOGD("telephony ext wrapper init IsAllCellularDataAllowed success");
-}
-
 void TelephonyExtWrapper::InitIsDualCellularCardAllowed()
 {
     isDualCellularCardAllowed_ =
@@ -173,6 +154,20 @@ void TelephonyExtWrapper::InitIsDualCellularCardAllowed()
         return;
     }
     TELEPHONY_LOGD("telephony ext wrapper init IsDualCellularCardAllowed success");
+}
+
+void TelephonyExtWrapper::InitIsDistributedCellularEnabledForSlot()
+{
+    // LCOV_EXCL_START
+    isDistributedCellularEnabledForSlot_ = (IS_DISTRIBUTED_CELLULAR_ENABLED_FOR_SLOT)dlsym(
+        telephonyExtWrapperHandle_, "IsDistributedCellularEnabledForSlot");
+    if (isDistributedCellularEnabledForSlot_ == nullptr) {
+        TELEPHONY_LOGE("telephony ext wrapper symbol IsDistributedCellularEnabledForSlot failed,\
+            error: %{public}s", dlerror());
+        return;
+    }
+    TELEPHONY_LOGD("telephony ext wrapper init IsDistributedCellularEnabledForSlot success");
+    // LCOV_EXCL_STOP
 }
 
 void TelephonyExtWrapper::InitHandleDendFailcause()
@@ -246,6 +241,11 @@ void TelephonyExtWrapper::InitCreateDcApnItemExt()
 
 void TelephonyExtWrapper::InitIsVirtualModemConnected()
 {
+    auto virtualModemSwitch = system::GetBoolParameter("const.booster.virtual_modem_switch", false);
+    if (!virtualModemSwitch) {
+        isVirtualModemConnected_ = nullptr;
+        return;
+    }
     isVirtualModemConnected_ =
         (IsDcCellularDataAllowedType)dlsym(telephonyExtWrapperHandle_, "IsVirtualModemConnected");
     if (isVirtualModemConnected_ == nullptr) {
@@ -257,6 +257,11 @@ void TelephonyExtWrapper::InitIsVirtualModemConnected()
 
 void TelephonyExtWrapper::InitIsDcCellularDataAllowed()
 {
+    auto virtualModemSwitch = system::GetBoolParameter("const.booster.virtual_modem_switch", false);
+    if (!virtualModemSwitch) {
+        isDcCellularDataAllowed_ = nullptr;
+        return;
+    }
     isDcCellularDataAllowed_ =
         (IsDcCellularDataAllowedType)dlsym(telephonyExtWrapperHandle_, "IsDcCellularDataAllowed");
     if (isDcCellularDataAllowed_ == nullptr) {
@@ -264,6 +269,44 @@ void TelephonyExtWrapper::InitIsDcCellularDataAllowed()
         return;
     }
     TELEPHONY_LOGI("telephony ext wrapper init IsDcCellularDataAllowed success");
+}
+
+void TelephonyExtWrapper::InitIsVirtualModemSlot()
+{
+    auto virtualModemSwitch = system::GetBoolParameter("const.booster.virtual_modem_switch", false);
+    if (!virtualModemSwitch) {
+        isVirtualModemSlot_ = nullptr;
+        return;
+    }
+    isVirtualModemSlot_ =
+        (IsVirtualModemSlotType)dlsym(telephonyExtWrapperHandle_, "IsVirtualModemSlot");
+    if (isVirtualModemSlot_ == nullptr) {
+        TELEPHONY_LOGE("telephony ext wrapper symbol IsVirtualModemSlot failed, error: %{public}s", dlerror());
+        return;
+    }
+    TELEPHONY_LOGI("telephony ext wrapper init IsVirtualModemSlot success");
+}
+
+void TelephonyExtWrapper::InitReportEventToChr()
+{
+    reportEventToChr_ = (REPORT_EVENT_TO_CHR)dlsym(telephonyExtWrapperHandle_, "ReportEventToChr");
+    if (reportEventToChr_ == nullptr) {
+        TELEPHONY_LOGE("telephony ext wrapper symbol ReportEventToChr failed, error: %{public}s", dlerror());
+        return;
+    }
+    TELEPHONY_LOGD("telephony ext wrapper init ReportEventToChr success");
+}
+
+void TelephonyExtWrapper::InitSendCellularDataSlotChangeInfo()
+{
+    sendCellularDataSlotChangeInfo_ =
+        (SEND_CELLULAR_DATA_SLOT_CHANGE_INFO)dlsym(telephonyExtWrapperHandle_, "SendCellularDataSlotChangeInfo");
+    if (sendCellularDataSlotChangeInfo_ == nullptr) {
+        TELEPHONY_LOGE("telephony ext wrapper symbol InitSendCellularDataSlotChangeInfo failed,\
+            error: %{public}s", dlerror());
+        return;
+    }
+    TELEPHONY_LOGD("telephony ext wrapper init SendCellularDataSlotChangeInfo success");
 }
 } // namespace Telephony
 } // namespace OHOS

@@ -19,6 +19,7 @@ declare_args() {
     telephony_cellular_data_hicollie_able = false
   }
   cellular_data_feature_base_power_improvement = false
+  cellular_data_feature_single_card = false
 }
 
 telephony_extra_defines = []
@@ -41,13 +42,10 @@ ohos_shared_library("tel_cellular_data") {
   }
   use_exceptions = true
   branch_protector_ret = "pac_ret"
+  version_script = "libtel_cellular_data.map"
   sources = [
     "$DATA_SERVICE_EXT_WRAPPER_ROOT/src/data_service_ext_wrapper.cpp",
     "$TELEPHONY_EXT_WRAPPER_ROOT/src/telephony_ext_wrapper.cpp",
-    "frameworks/js/napi/src/cellular_data_handler.cpp",
-    "frameworks/js/napi/src/cellular_data_rdb_helper.cpp",
-    "frameworks/js/napi/src/cellular_data_service.cpp",
-    "frameworks/js/napi/src/cellular_data_state_machine.cpp",
     "frameworks/native/apn_activate_report_info.cpp",
     "frameworks/native/apn_attribute.cpp",
     "services/src/apn_manager/apn_holder.cpp",
@@ -57,9 +55,11 @@ ohos_shared_library("tel_cellular_data") {
     "services/src/cellular_data_airplane_observer.cpp",
     "services/src/cellular_data_controller.cpp",
     "services/src/cellular_data_dump_helper.cpp",
+    "services/src/cellular_data_handler.cpp",
     "services/src/cellular_data_incall_observer.cpp",
     "services/src/cellular_data_rdb_observer.cpp",
     "services/src/cellular_data_roaming_observer.cpp",
+    "services/src/cellular_data_service.cpp",
     "services/src/cellular_data_setting_observer.cpp",
     "services/src/data_connection_manager.cpp",
     "services/src/data_connection_monitor.cpp",
@@ -67,6 +67,7 @@ ohos_shared_library("tel_cellular_data") {
     "services/src/sim_account_callback_proxy.cpp",
     "services/src/state_machine/activating.cpp",
     "services/src/state_machine/active.cpp",
+    "services/src/state_machine/cellular_data_state_machine.cpp",
     "services/src/state_machine/default.cpp",
     "services/src/state_machine/disconnecting.cpp",
     "services/src/state_machine/inactive.cpp",
@@ -75,6 +76,7 @@ ohos_shared_library("tel_cellular_data") {
     "services/src/traffic_management.cpp",
     "services/src/utils/cellular_data_hisysevent.cpp",
     "services/src/utils/cellular_data_net_agent.cpp",
+    "services/src/utils/cellular_data_rdb_helper.cpp",
     "services/src/utils/cellular_data_settings_rdb_helper.cpp",
     "services/src/utils/cellular_data_utils.cpp",
     "services/src/utils/net_manager_call_back.cpp",
@@ -86,6 +88,10 @@ ohos_shared_library("tel_cellular_data") {
     sources += [
       "services/src/cellular_data_power_save_mode_subscriber.cpp",
     ]
+  }
+
+  if (cellular_data_feature_single_card) {
+    defines += [ "FEATURE_SINGLE_CARD" ]
   }
 
   include_dirs = [
@@ -107,6 +113,7 @@ ohos_shared_library("tel_cellular_data") {
     "core_service:libtel_common",
     "data_share:datashare_consumer",
     "eventhandler:libeventhandler",
+    "ffrt:libffrt",
     "hilog:libhilog",
     "hisysevent:libhisysevent",
     "hitrace:hitrace_meter",
@@ -150,6 +157,7 @@ ohos_shared_library("tel_cellular_data") {
   cflags_cc = [
     "-O2",
     "-D_FORTIFY_SOURCE=2",
+    "-fvisibility=hidden",
   ]
 
   defines += telephony_extra_defines
@@ -159,14 +167,11 @@ ohos_shared_library("tel_cellular_data") {
 }
 
 ohos_static_library("tel_cellular_data_static") {
+  branch_protector_ret = "pac_ret"
   use_exceptions = true
   sources = [
     "$DATA_SERVICE_EXT_WRAPPER_ROOT/src/data_service_ext_wrapper.cpp",
     "$TELEPHONY_EXT_WRAPPER_ROOT/src/telephony_ext_wrapper.cpp",
-    "frameworks/js/napi/src/cellular_data_handler.cpp",
-    "frameworks/js/napi/src/cellular_data_rdb_helper.cpp",
-    "frameworks/js/napi/src/cellular_data_service.cpp",
-    "frameworks/js/napi/src/cellular_data_state_machine.cpp",
     "frameworks/native/apn_activate_report_info.cpp",
     "frameworks/native/apn_attribute.cpp",
     "services/src/apn_manager/apn_holder.cpp",
@@ -176,9 +181,11 @@ ohos_static_library("tel_cellular_data_static") {
     "services/src/cellular_data_airplane_observer.cpp",
     "services/src/cellular_data_controller.cpp",
     "services/src/cellular_data_dump_helper.cpp",
+    "services/src/cellular_data_handler.cpp",
     "services/src/cellular_data_incall_observer.cpp",
     "services/src/cellular_data_rdb_observer.cpp",
     "services/src/cellular_data_roaming_observer.cpp",
+    "services/src/cellular_data_service.cpp",
     "services/src/cellular_data_setting_observer.cpp",
     "services/src/data_connection_manager.cpp",
     "services/src/data_connection_monitor.cpp",
@@ -186,6 +193,7 @@ ohos_static_library("tel_cellular_data_static") {
     "services/src/sim_account_callback_proxy.cpp",
     "services/src/state_machine/activating.cpp",
     "services/src/state_machine/active.cpp",
+    "services/src/state_machine/cellular_data_state_machine.cpp",
     "services/src/state_machine/default.cpp",
     "services/src/state_machine/disconnecting.cpp",
     "services/src/state_machine/inactive.cpp",
@@ -194,6 +202,7 @@ ohos_static_library("tel_cellular_data_static") {
     "services/src/traffic_management.cpp",
     "services/src/utils/cellular_data_hisysevent.cpp",
     "services/src/utils/cellular_data_net_agent.cpp",
+    "services/src/utils/cellular_data_rdb_helper.cpp",
     "services/src/utils/cellular_data_settings_rdb_helper.cpp",
     "services/src/utils/cellular_data_utils.cpp",
     "services/src/utils/net_manager_call_back.cpp",
@@ -226,6 +235,7 @@ ohos_static_library("tel_cellular_data_static") {
     "core_service:libtel_common",
     "data_share:datashare_consumer",
     "eventhandler:libeventhandler",
+    "ffrt:libffrt",
     "hilog:libhilog",
     "hisysevent:libhisysevent",
     "hitrace:hitrace_meter",

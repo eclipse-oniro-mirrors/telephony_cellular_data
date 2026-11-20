@@ -20,6 +20,7 @@
 #include "cellular_data_dump_helper.h"
 #include "cellular_data_error.h"
 #include "cellular_data_hisysevent.h"
+#include "cellular_data_utils.h"
 #include "core_manager_inner.h"
 #include "telephony_ext_wrapper.h"
 #include "telephony_common_utils.h"
@@ -93,27 +94,6 @@ int32_t CellularDataService::Dump(std::int32_t fd, const std::vector<std::u16str
     }
     TELEPHONY_LOGW("dumpHelper failed");
     return TELEPHONY_ERR_FAIL;
-}
-
-int32_t CellularDataService::GetIntelligenceSwitchState(bool &switchState)
-{
-    if (!TelephonyPermission::CheckCallerIsSystemApp()) {
-        TELEPHONY_LOGE("Non-system applications use system APIs!");
-        return TELEPHONY_ERR_ILLEGAL_USE_OF_SYSTEM_API;
-    }
-    if (!TelephonyPermission::CheckPermission(Permission::GET_TELEPHONY_STATE)) {
-        int32_t slotId;
-        CellularDataService::GetDefaultCellularDataSlotId(slotId);
-        CellularDataHiSysEvent::WriteDataActivateFaultEvent(
-            slotId, switchState, CellularDataErrorCode::DATA_ERROR_PERMISSION_ERROR, Permission::SET_TELEPHONY_STATE);
-        return TELEPHONY_ERR_PERMISSION_ERR;
-    }
-    std::shared_ptr<CellularDataController> cellularDataController = GetCellularDataController(DEFAULT_SIM_SLOT_ID);
-    if (cellularDataController == nullptr) {
-        TELEPHONY_LOGE("cellularDataControllers is null, slotId=%{public}d", DEFAULT_SIM_SLOT_ID);
-        return TELEPHONY_ERR_LOCAL_PTR_NULL;
-    }
-    return cellularDataController->GetIntelligenceSwitchState(switchState);
 }
 
 bool CellularDataService::Init()
@@ -239,6 +219,12 @@ int32_t CellularDataService::GetCellularDataState(int32_t &state)
 
 int32_t CellularDataService::GetApnState(int32_t slotId, const std::string &apnType, int &state)
 {
+    // LCOV_EXCL_START
+    if (!TelephonyPermission::CheckPermission(Permission::GET_TELEPHONY_STATE)) {
+        TELEPHONY_LOGE("Permission denied!");
+        return TELEPHONY_ERR_PERMISSION_ERR;
+    }
+    // LCOV_EXCL_STOP
     std::shared_ptr<CellularDataController> cellularDataController = GetCellularDataController(slotId);
     if (cellularDataController == nullptr) {
         TELEPHONY_LOGE("cellularDataControllers is null, slotId=%{public}d", slotId);
@@ -250,6 +236,12 @@ int32_t CellularDataService::GetApnState(int32_t slotId, const std::string &apnT
 
 int32_t CellularDataService::GetDataRecoveryState(int32_t &state)
 {
+    // LCOV_EXCL_START
+    if (!TelephonyPermission::CheckPermission(Permission::GET_TELEPHONY_STATE)) {
+        TELEPHONY_LOGE("Permission denied!");
+        return TELEPHONY_ERR_PERMISSION_ERR;
+    }
+    // LCOV_EXCL_STOP
     std::lock_guard<std::mutex> guard(mapLock_);
     for (const auto &controller : cellularDataControllers_) {
         auto cellularDataController = controller.second;
@@ -322,9 +314,17 @@ void CellularDataService::InitModule()
     netCapabilities.push_back(NetCap::NET_CAPABILITY_SNSSAI4);
     netCapabilities.push_back(NetCap::NET_CAPABILITY_SNSSAI5);
     netCapabilities.push_back(NetCap::NET_CAPABILITY_SNSSAI6);
-    int32_t simNum = CoreManagerInner::GetInstance().GetMaxSimCount();
+    int32_t simNum = SIM_SLOT_COUNT_MD;
     for (int32_t i = 0; i < simNum; ++i) {
+        // Skip VSIM slot (slotId=2), it has separate initialization logic
+        if (i == CELLULAR_DATA_VSIM_SLOT_ID) {
+            continue;
+        }
         AddNetSupplier(i, netAgent, netCapabilities);
+    }
+    // Initialize slotId=3 (third card) when TSTS mode is enabled
+    if (CellularDataUtils::IsTstsModeEnabled()) {
+        AddNetSupplier(CELLDATA_SLOT_ID_3, netAgent, netCapabilities);
     }
 }
 
@@ -389,12 +389,12 @@ int32_t CellularDataService::ReleaseNet(const NetRequest &request)
     if (!IsValidDecValue(requestIdent)) {
         return CELLULAR_DATA_INVALID_PARAM;
     }
-    int32_t simId = std::stoi(requestIdent);
-    int32_t slotId = CoreManagerInner::GetInstance().GetSlotId(simId);
-    std::shared_ptr<CellularDataController> cellularDataController = GetCellularDataController(slotId);
-    if (cellularDataController == nullptr) {
-        cellularDataController = GetCellularDataControllerForce(simId);
+    int32_t simId = 0;
+    if (!CellularDataUtils::ConvertStrToInt(requestIdent, simId)) {
+        return CELLULAR_DATA_INVALID_PARAM;
     }
+    int32_t slotId = CellularDataNetAgent::GetInstance().GetSlotId(simId);
+    std::shared_ptr<CellularDataController> cellularDataController = GetCellularDataController(slotId);
     if (cellularDataController == nullptr) {
         return CELLULAR_DATA_INVALID_PARAM;
     }
@@ -402,70 +402,28 @@ int32_t CellularDataService::ReleaseNet(const NetRequest &request)
     return static_cast<int32_t>(result ? RequestNetCode::REQUEST_SUCCESS : RequestNetCode::REQUEST_FAILED);
 }
 
-int32_t CellularDataService::RemoveUid(const NetRequest &request)
-{
-    size_t identPreLen = strlen(IDENT_PREFIX);
-    if (request.ident.length() < identPreLen) {
-        return CELLULAR_DATA_INVALID_PARAM;
-    }
-    std::string requestIdent = request.ident.substr(identPreLen);
-    if (!IsValidDecValue(requestIdent)) {
-        return CELLULAR_DATA_INVALID_PARAM;
-    }
-    int32_t simId = atoi(requestIdent.c_str());
-    int32_t slotId = CoreManagerInner::GetInstance().GetSlotId(simId);
-    std::shared_ptr<CellularDataController> cellularDataController = GetCellularDataController(slotId);
-    if (cellularDataController == nullptr) {
-        cellularDataController = GetCellularDataControllerForce(simId);
-    }
-    if (cellularDataController == nullptr) {
-        return CELLULAR_DATA_INVALID_PARAM;
-    }
-    bool result = cellularDataController->RemoveUid(request);
-    return static_cast<int32_t>(result ? RequestNetCode::REQUEST_SUCCESS : RequestNetCode::REQUEST_FAILED);
-}
-
-int32_t CellularDataService::AddUid(const NetRequest &request)
-{
-    size_t identPreLen = strlen(IDENT_PREFIX);
-    if (request.ident.length() < identPreLen) {
-        return CELLULAR_DATA_INVALID_PARAM;
-    }
-    std::string requestIdent = request.ident.substr(identPreLen);
-    if (!IsValidDecValue(requestIdent)) {
-        return CELLULAR_DATA_INVALID_PARAM;
-    }
-    int32_t simId = atoi(requestIdent.c_str());
-    int32_t slotId = CoreManagerInner::GetInstance().GetSlotId(simId);
-    std::shared_ptr<CellularDataController> cellularDataController = GetCellularDataController(slotId);
-    if (cellularDataController == nullptr) {
-        return CELLULAR_DATA_INVALID_PARAM;
-    }
-    bool result = cellularDataController->AddUid(request);
-    return static_cast<int32_t>(result ? RequestNetCode::REQUEST_SUCCESS : RequestNetCode::REQUEST_FAILED);
-}
-
+__attribute__((no_sanitize("cfi")))
 int32_t CellularDataService::RequestNet(const NetRequest &request)
 {
     size_t identPreLen = strlen(IDENT_PREFIX);
     if (request.ident.length() < identPreLen) {
+        TELEPHONY_LOGE("request.ident.length() < identPreLen");
         return CELLULAR_DATA_INVALID_PARAM;
     }
     std::string requestIdent = request.ident.substr(identPreLen);
     if (!IsValidDecValue(requestIdent)) {
+        TELEPHONY_LOGE("ident: %{public}s.IsValidDecValue failed", requestIdent.c_str());
         return CELLULAR_DATA_INVALID_PARAM;
     }
-    int32_t simId = std::stoi(requestIdent);
-    if (TELEPHONY_EXT_WRAPPER.isCardAllowData_ &&
-        !TELEPHONY_EXT_WRAPPER.isCardAllowData_(simId, request.capability)) {
-        return static_cast<int32_t>(RequestNetCode::REQUEST_FAILED);
+    int32_t simId = 0;
+    if (!CellularDataUtils::ConvertStrToInt(requestIdent, simId)) {
+        TELEPHONY_LOGE("ident: %{public}s.ConvertStrToInt failed", requestIdent.c_str());
+        return CELLULAR_DATA_INVALID_PARAM;
     }
-    int32_t slotId = CoreManagerInner::GetInstance().GetSlotId(simId);
-    if (slotId >= 0 && slotId <= MAX_SLOT_NUM) {
-        slotIdSimId_[slotId] = simId;
-    }
+    int32_t slotId = CellularDataNetAgent::GetInstance().GetSlotId(simId);
     std::shared_ptr<CellularDataController> cellularDataController = GetCellularDataController(slotId);
     if (cellularDataController == nullptr) {
+        TELEPHONY_LOGE("Slot%{public}d, simId%{public}d: cellularDataController == nullptr", slotId, simId);
         return CELLULAR_DATA_INVALID_PARAM;
     }
     bool result = cellularDataController->RequestNet(request);
@@ -539,6 +497,7 @@ int32_t CellularDataService::SetDefaultCellularDataSlotId(const int32_t slotId)
     if (formerSlotId < 0) {
         TELEPHONY_LOGI("No old card slot id.");
     }
+    SendSlotChangeInfoToChr(slotId);
     int32_t result = CoreManagerInner::GetInstance().SetDefaultCellularDataSlotId(slotId);
     if (result != TELEPHONY_ERR_SUCCESS) {
         TELEPHONY_LOGE("set slot id fail");
@@ -651,15 +610,6 @@ int32_t CellularDataService::HasInternetCapability(const int32_t slotId, const i
     return TELEPHONY_ERR_SUCCESS;
 }
 
-int32_t CellularDataService::ClearCellularDataConnections(const int32_t slotId)
-{
-    if (!TelephonyPermission::CheckPermission(Permission::SET_TELEPHONY_STATE)) {
-        TELEPHONY_LOGE("Permission denied!");
-        return TELEPHONY_ERR_PERMISSION_ERR;
-    }
-    return ClearAllConnections(slotId, (int32_t) DisConnectionReason::REASON_CLEAR_CONNECTION);
-}
-
 int32_t CellularDataService::ClearAllConnections(const int32_t slotId, const int32_t reason)
 {
     if (!TelephonyPermission::CheckPermission(Permission::SET_TELEPHONY_STATE)) {
@@ -727,6 +677,12 @@ int32_t CellularDataService::GetDataConnApnAttr(int32_t slotId, ApnAttribute &ap
 
 int32_t CellularDataService::GetDataConnIpType(int32_t slotId, std::string &ipType)
 {
+    // LCOV_EXCL_START
+    if (!TelephonyPermission::CheckPermission(Permission::GET_TELEPHONY_STATE)) {
+        TELEPHONY_LOGE("Permission denied!");
+        return TELEPHONY_ERR_PERMISSION_ERR;
+    }
+    // LCOV_EXCL_STOP
     std::shared_ptr<CellularDataController> cellularDataController = GetCellularDataController(slotId);
     if (cellularDataController == nullptr) {
         TELEPHONY_LOGE("cellularDataControllers is null, slotId=%{public}d", slotId);
@@ -768,33 +724,6 @@ std::shared_ptr<CellularDataController> CellularDataService::GetCellularDataCont
     return item->second;
 }
 
-std::shared_ptr<CellularDataController> CellularDataService::GetCellularDataControllerForce(int32_t simId)
-{
-    TELEPHONY_LOGD("GetCellularDataControllerForce, enter");
-    if (!isInitSuccess_) {
-        return nullptr;
-    }
-
-    int32_t slotId = -1;
-    for (int i = 0; i <= MAX_SLOT_NUM; i++) {
-        if (slotIdSimId_[i] == simId) {
-            slotId = i;
-            break;
-        }
-    }
-    if (slotId < 0) {
-        return nullptr;
-    }
-    std::lock_guard<std::mutex> guard(mapLock_);
-    std::map<int32_t, std::shared_ptr<CellularDataController>>::const_iterator item =
-        cellularDataControllers_.find(slotId);
-    if (item == cellularDataControllers_.end() || item->second == nullptr) {
-        return nullptr;
-    }
-
-    return item->second;
-}
-
 int32_t CellularDataService::EstablishAllApnsIfConnectable(const int32_t slotId)
 {
     if (!TelephonyPermission::CheckPermission(Permission::SET_TELEPHONY_STATE)) {
@@ -821,33 +750,6 @@ int32_t CellularDataService::EstablishAllApnsIfConnectable(const int32_t slotId)
 
     bool result = cellularDataController->EstablishAllApnsIfConnectable();
     return result ? TELEPHONY_ERR_SUCCESS : TELEPHONY_ERR_FAIL;
-}
-
-int32_t CellularDataService::ReleaseCellularDataConnection(int32_t slotId)
-{
-    if (!TelephonyPermission::CheckPermission(Permission::SET_TELEPHONY_STATE)) {
-        TELEPHONY_LOGE("Permission denied!");
-        return TELEPHONY_ERR_PERMISSION_ERR;
-    }
-
-    std::shared_ptr<CellularDataController> cellularDataController = GetCellularDataController(slotId);
-    if (cellularDataController == nullptr) {
-        TELEPHONY_LOGE("slot%{public}d cellularDataControllers is null", slotId);
-        return CELLULAR_DATA_INVALID_PARAM;
-    }
-
-    bool hasSim = false;
-    CoreManagerInner::GetInstance().HasSimCard(slotId, hasSim);
-    if (!hasSim) {
-        TELEPHONY_LOGE("slot%{public}d has no sim", slotId);
-        return TELEPHONY_ERR_NO_SIM_CARD;
-    }
-    if (!CoreManagerInner::GetInstance().IsSimActive(slotId)) {
-        TELEPHONY_LOGE("slot%{public}d sim not active", slotId);
-        return TELEPHONY_ERR_SLOTID_INVALID;
-    }
-
-    return cellularDataController->ReleaseCellularDataConnection() ? TELEPHONY_ERR_SUCCESS : TELEPHONY_ERR_FAIL;
 }
 
 int32_t CellularDataService::GetCellularDataSupplierId(int32_t slotId, uint64_t capability, uint32_t &supplierId)
@@ -994,30 +896,50 @@ int32_t CellularDataService::QueryAllApnInfo(std::vector<ApnInfo> &allApnInfoLis
 
 int32_t CellularDataService::SendUrspDecodeResult(int32_t slotId, const std::vector<uint8_t>& buffer)
 {
+    if (!TelephonyPermission::CheckPermission(Permission::GET_NETWORK_INFO)) {
+        TELEPHONY_LOGE("Permission denied!");
+        return TELEPHONY_ERR_PERMISSION_ERR;
+    }
     int32_t eventid = static_cast<int32_t>(CellularDataEventCode::MSG_SEND_UEPOLICY_COMMAND_REJECT);
     return CoreManagerInner::GetInstance().SendUrspDecodeResult(slotId, buffer, eventid);
 }
 
 int32_t CellularDataService::SendUePolicySectionIdentifier(int32_t slotId, const std::vector<uint8_t>& buffer)
 {
+    if (!TelephonyPermission::CheckPermission(Permission::GET_NETWORK_INFO)) {
+        TELEPHONY_LOGE("Permission denied!");
+        return TELEPHONY_ERR_PERMISSION_ERR;
+    }
     int32_t eventid = static_cast<int32_t>(CellularDataEventCode::MSG_SEND_UE_STATE_INDICATION);
     return CoreManagerInner::GetInstance().SendUePolicySectionIdentifier(slotId, buffer, eventid);
 }
 
 int32_t CellularDataService::SendImsRsdList(int32_t slotId, const std::vector<uint8_t>& buffer)
 {
+    if (!TelephonyPermission::CheckPermission(Permission::GET_NETWORK_INFO)) {
+        TELEPHONY_LOGE("Permission denied!");
+        return TELEPHONY_ERR_PERMISSION_ERR;
+    }
     int32_t eventid = static_cast<int32_t>(CellularDataEventCode::MSG_SEND_IMS_RSDLIST);
     return CoreManagerInner::GetInstance().SendImsRsdList(slotId, buffer, eventid);
 }
 
 int32_t CellularDataService::GetNetworkSliceAllowedNssai(int32_t slotId, const std::vector<uint8_t>& buffer)
 {
+    if (!TelephonyPermission::CheckPermission(Permission::GET_NETWORK_INFO)) {
+        TELEPHONY_LOGE("Permission denied!");
+        return TELEPHONY_ERR_PERMISSION_ERR;
+    }
     int32_t eventid = static_cast<int32_t>(CellularDataEventCode::MSG_SYNC_ALLOWED_NSSAI_WITH_MODEM);
     return CoreManagerInner::GetInstance().GetNetworkSliceAllowedNssai(slotId, buffer, eventid);
 }
 
 int32_t CellularDataService::GetNetworkSliceEhplmn(int32_t slotId)
 {
+    if (!TelephonyPermission::CheckPermission(Permission::GET_NETWORK_INFO)) {
+        TELEPHONY_LOGE("Permission denied!");
+        return TELEPHONY_ERR_PERMISSION_ERR;
+    }
     int32_t eventid = static_cast<int32_t>(CellularDataEventCode::MSG_SYNC_EHPLMN_WITH_MODEM);
     return CoreManagerInner::GetInstance().GetNetworkSliceEhplmn(slotId, eventid);
 }
@@ -1057,6 +979,26 @@ int32_t CellularDataService::GetActiveApnName(std::string &apnName)
         apnName = apnAttr.apn_;
     }
     return 0;
+}
+
+__attribute__((no_sanitize("cfi")))
+void CellularDataService::SendSlotChangeInfoToChr(int32_t slotId)
+{
+    #ifdef OHOS_BUILD_ENABLE_TELEPHONY_EXT
+    if (TELEPHONY_EXT_WRAPPER.sendCellularDataSlotChangeInfo_) {
+        int32_t callingUid = IPCSkeleton::GetCallingUid();
+        int32_t callingPid = IPCSkeleton::GetCallingPid();
+        std::string bundleName = "";
+        TelephonyPermission::GetBundleNameByUid(callingUid, bundleName);
+        if (bundleName.empty()) {
+            bundleName.append(std::to_string(callingPid));
+            bundleName.append(std::to_string(callingUid));
+        }
+        TELEPHONY_EXT_WRAPPER.sendCellularDataSlotChangeInfo_(bundleName.c_str(), callingPid, slotId);
+    }
+    #else
+        TELEPHONY_LOGE("not support telephony ext");
+    #endif
 }
 } // namespace Telephony
 } // namespace OHOS

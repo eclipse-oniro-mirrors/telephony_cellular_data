@@ -19,6 +19,7 @@
 #include "core_manager_inner.h"
 #include "telephony_ext_wrapper.h"
 #include "pdp_profile_data.h"
+#include "cellular_data_utils.h"
 
 namespace OHOS {
 namespace Telephony {
@@ -102,6 +103,7 @@ void ApnManager::InitApnHolders()
 
 sptr<ApnHolder> ApnManager::FindApnHolderById(const int32_t id) const
 {
+    std::shared_lock<std::shared_mutex> lock(apnHolderMutex_);
     if (apnIdApnHolderMap_.empty()) {
         TELEPHONY_LOGE("apnIdApnHolderMap_ empty");
         return nullptr;
@@ -250,6 +252,7 @@ void ApnManager::AddApnHolder(const std::string &apnType, const int32_t priority
         return;
     }
     apnHolder->SetApnState(PROFILE_STATE_IDLE);
+    std::unique_lock<std::shared_mutex> lock(apnHolderMutex_);
     apnHolders_.push_back(apnHolder);
     apnIdApnHolderMap_.insert(std::pair<int32_t, sptr<ApnHolder>>(apnId, apnHolder));
     sortedApnHolders_.emplace_back(apnHolder);
@@ -270,6 +273,7 @@ sptr<ApnHolder> ApnManager::GetApnHolder(const std::string &apnType) const
         TELEPHONY_LOGE("APN INVALID ID");
         return nullptr;
     }
+    std::shared_lock<std::shared_mutex> lock(apnHolderMutex_);
     std::map<int32_t, sptr<ApnHolder>>::const_iterator it = apnIdApnHolderMap_.find(apnId);
     if (it != apnIdApnHolderMap_.end()) {
         return it->second;
@@ -280,55 +284,68 @@ sptr<ApnHolder> ApnManager::GetApnHolder(const std::string &apnType) const
 
 std::vector<sptr<ApnHolder>> ApnManager::GetAllApnHolder() const
 {
+    std::shared_lock<std::shared_mutex> lock(apnHolderMutex_);
     return apnHolders_;
 }
 
 std::vector<sptr<ApnHolder>> ApnManager::GetSortApnHolder() const
 {
+    std::shared_lock<std::shared_mutex> lock(apnHolderMutex_);
     return sortedApnHolders_;
 }
 
-int32_t ApnManager::PushApnItem(int32_t count, sptr<ApnItem> extraApnItem)
+int32_t ApnManager::PushApnItem(int32_t count, int32_t slotId, sptr<ApnItem> extraApnItem)
 {
+    if (extraApnItem == nullptr) {
+        TELEPHONY_LOGE("extraApnItem is null");
+        return count;
+    }
     std::unique_lock<std::shared_mutex> lock(mutex_);
     allApnItem_.clear();
     allApnItem_.push_back(extraApnItem);
+    CellularDataHiSysEvent::WriteApnInfoBehaviorEvent(slotId, extraApnItem);
     return ++count;
 }
 
-int32_t ApnManager::CreateAllApnItemByDatabase(int32_t slotId)
+int32_t ApnManager::CreateAllApnItemByDatabase(int32_t slotId, std::string &errMsg)
 {
     int32_t count = 0;
     sptr<ApnItem> extraApnItem = ApnItem::MakeDefaultApn("default");
     if (TELEPHONY_EXT_WRAPPER.createAllApnItemExt_) {
         if (TELEPHONY_EXT_WRAPPER.createAllApnItemExt_(slotId, extraApnItem)) {
-            return PushApnItem(count, extraApnItem);
+            return PushApnItem(count, slotId, extraApnItem);
         }
     }
     if (TELEPHONY_EXT_WRAPPER.createDcApnItemExt_ &&
         TELEPHONY_EXT_WRAPPER.createDcApnItemExt_(slotId, extraApnItem)) {
         TELEPHONY_LOGI("create extra apn item");
-        return PushApnItem(count, extraApnItem);
+        return PushApnItem(count, slotId, extraApnItem);
     }
     std::u16string operatorNumeric;
     CoreManagerInner::GetInstance().GetSimOperatorNumeric(slotId, operatorNumeric);
     std::string numeric = Str16ToStr8(operatorNumeric);
     GetCTOperator(slotId, numeric);
+    // LCOV_EXCL_START
     if (numeric.empty()) {
         TELEPHONY_LOGE("numeric is empty!!!");
+        errMsg = "numeric is empty";
         return count;
     }
+    // LCOV_EXCL_STOP
     TELEPHONY_LOGI("current slotId = %{public}d, numeric = %{public}s", slotId, numeric.c_str());
     preferId_ = INVALID_PROFILE_ID;
-    if (!GetPreferId(slotId)) {
-        TELEPHONY_LOGE("query prefer apn fail");
+    preferIdChangedByMerge_ = false;
+    if (!GetPreferId(slotId, errMsg)) {
         return count;
     }
     auto helper = CellularDataRdbHelper::GetInstance();
+    // LCOV_EXCL_START
     if (helper == nullptr) {
         TELEPHONY_LOGE("get cellularDataRdbHelper failed");
+        errMsg = "CreateAllApnItemByDatabase get cellularDataRdbHelper failed";
         return count;
     }
+    // LCOV_EXCL_STOP
     std::string mcc = numeric.substr(0, DEFAULT_MCC_SIZE);
     std::string mnc = numeric.substr(mcc.size(), numeric.size() - mcc.size());
     int32_t mvnoCount = CreateMvnoApnItems(slotId, mcc, mnc);
@@ -336,10 +353,12 @@ int32_t ApnManager::CreateAllApnItemByDatabase(int32_t slotId)
         return mvnoCount;
     }
     std::vector<PdpProfile> apnVec;
-    if (!helper->QueryApns(mcc, mnc, apnVec, slotId)) {
-        TELEPHONY_LOGE("query apns from data ability fail");
+    // LCOV_EXCL_START
+    bool queryResult = helper->QueryApns(mcc, mnc, apnVec, slotId, errMsg);
+    if (!queryResult) {
         return count;
     }
+    // LCOV_EXCL_STOP
     return MakeSpecificApnItem(apnVec, slotId);
 }
 
@@ -425,8 +444,8 @@ int32_t ApnManager::MakeSpecificApnItem(std::vector<PdpProfile> &apnVec, int32_t
     TryMergeSimilarPdpProfile(apnVec);
     int32_t count = 0;
     for (PdpProfile &apnData : apnVec) {
-        TELEPHONY_LOGI("profileId = %{public}d, profileName = %{public}s, mvnoType = %{public}s",
-            apnData.profileId, apnData.profileName.c_str(), apnData.mvnoType.c_str());
+        TELEPHONY_LOGI("profileId = %{public}d, profileName = %{public}s, mvnoType = %{public}s, apnType = %{public}s",
+            apnData.profileId, apnData.profileName.c_str(), apnData.mvnoType.c_str(), apnData.apnTypes.c_str());
         if (apnData.profileId == preferId_ && apnData.apnTypes.empty()) {
             apnData.apnTypes = DATA_CONTEXT_ROLE_DEFAULT;
         }
@@ -474,6 +493,7 @@ bool ApnManager::IsDataConnectionNotUsed(const std::shared_ptr<CellularDataState
         TELEPHONY_LOGE("CellularDataHandler:stateMachine is null");
         return false;
     }
+    std::shared_lock<std::shared_mutex> lock(apnHolderMutex_);
     for (const sptr<ApnHolder> &apnHolder : apnHolders_) {
         if (apnHolder == nullptr) {
             TELEPHONY_LOGE("apn holder is null");
@@ -490,6 +510,7 @@ bool ApnManager::IsDataConnectionNotUsed(const std::shared_ptr<CellularDataState
 
 bool ApnManager::HasAnyConnectedState() const
 {
+    std::shared_lock<std::shared_mutex> lock(apnHolderMutex_);
     for (const sptr<ApnHolder> &apnHolder : apnHolders_) {
         if (apnHolder == nullptr) {
             TELEPHONY_LOGE("apn holder is null");
@@ -505,15 +526,18 @@ bool ApnManager::HasAnyConnectedState() const
 
 ApnProfileState ApnManager::GetOverallApnState() const
 {
+    std::shared_lock<std::shared_mutex> lock(apnHolderMutex_);
     if (apnHolders_.empty()) {
         TELEPHONY_LOGE("apn overall state is STATE_IDLE");
         return ApnProfileState::PROFILE_STATE_IDLE;
     }
+    lock.unlock();
     if (HasAnyConnectedState()) {
         TELEPHONY_LOGD("apn overall state is STATE_CONNECTED");
         return ApnProfileState::PROFILE_STATE_CONNECTED;
     }
     bool failState = false;
+    lock.lock();
     for (const sptr<ApnHolder> &apnHolder : apnHolders_) {
         if (apnHolder == nullptr) {
             continue;
@@ -536,6 +560,7 @@ ApnProfileState ApnManager::GetOverallApnState() const
 
 ApnProfileState ApnManager::GetOverallDefaultApnState() const
 {
+    std::shared_lock<std::shared_mutex> lock(apnHolderMutex_);
     if (apnHolders_.empty()) {
         TELEPHONY_LOGE("apn overall state is STATE_IDLE");
         return ApnProfileState::PROFILE_STATE_IDLE;
@@ -672,11 +697,17 @@ bool ApnManager::IsPreferredApnUserEdited()
 
 void ApnManager::ClearAllApnBad()
 {
+    std::shared_lock<std::shared_mutex> lock(apnHolderMutex_);
     for (const sptr<ApnHolder> &apnHolder : apnHolders_) {
         if (apnHolder != nullptr) {
             apnHolder->SetApnBadState(false);
         }
     }
+}
+
+bool ApnManager::IsPreferIdChangedByMerge() const
+{
+    return preferIdChangedByMerge_;
 }
 
 void ApnManager::TryMergeSimilarPdpProfile(std::vector<PdpProfile> &apnVec)
@@ -715,6 +746,7 @@ void ApnManager::MergePdpProfile(PdpProfile &newProfile, PdpProfile &oldProfile)
     if (preferId_ == oldProfile.profileId) {
         TELEPHONY_LOGI("preferId change from %{public}d to %{public}d", oldProfile.profileId, newProfile.profileId);
         preferId_ = newProfile.profileId;
+        preferIdChangedByMerge_ = true;
     }
     TELEPHONY_LOGI("merge %{public}d and %{public}d: apn[%{public}s], apnTypes[%{public}s]",
         newProfile.profileId, oldProfile.profileId, newProfile.apn.c_str(), newProfile.apnTypes.c_str());
@@ -756,18 +788,22 @@ uint64_t ApnManager::FindCapabilityByApnId(int32_t apnId)
     }
 }
 
-bool ApnManager::GetPreferId(int32_t slotId)
+bool ApnManager::GetPreferId(int32_t slotId, std::string &errMsg)
 {
     int32_t simId = CoreManagerInner::GetInstance().GetSimId(slotId);
     if (simId <= INVALID_SIM_ID) {
         TELEPHONY_LOGE("Slot%{public}d: failed due to invalid sim id %{public}d", slotId, simId);
+        errMsg = "GetPreferId create failed due to invalid sim id";
         return false;
     }
     auto helper = CellularDataRdbHelper::GetInstance();
+    // LCOV_EXCL_START
     if (helper == nullptr) {
         TELEPHONY_LOGE("get cellularDataRdbHelper failed");
+        errMsg = "GetPreferId get cellularDataRdbHelper failed";
         return false;
     }
+    // LCOV_EXCL_STOP
     std::vector<PdpProfile> preferApnVec;
     if (helper->QueryPreferApn(slotId, preferApnVec, DB_CONNECT_MAX_WAIT_TIME)) {
         if (preferApnVec.size() > 0) {
@@ -778,6 +814,7 @@ bool ApnManager::GetPreferId(int32_t slotId)
         }
         return true;
     }
+    errMsg = "GetPreferId query prefer apn fail";
     TELEPHONY_LOGE("query prefer apn fail");
     return false;
 }

@@ -25,7 +25,7 @@ void Inactive::StateBegin()
         TELEPHONY_LOGE("stateMachine is null");
         return;
     }
-    stateMachine->connectId_++;
+    stateMachine->connectId_.fetch_add(1);
     isActive_ = true;
     if (deActiveApnTypeId_ != ERROR_APN_ID) {
         // set net manager connection false
@@ -58,7 +58,7 @@ void Inactive::StateBegin()
         deActiveApnTypeId_ = ERROR_APN_ID;
         resultInfo_ = nullptr;
     }
-    stateMachine->SetCurrentState(sptr<State>(this));
+    stateMachine->SetCurrentState(shared_from_this());
 }
 
 void Inactive::StateEnd()

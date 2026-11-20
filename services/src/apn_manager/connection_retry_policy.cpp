@@ -46,9 +46,11 @@ ConnectionRetryPolicy::ConnectionRetryPolicy()
     }
     char modemDendDelay[SYSPARA_SIZE] = { 0 };
     GetParameter(PROP_MODEM_DEND_DELAY, DEFAULT_DELAY, modemDendDelay, SYSPARA_SIZE);
-    if (!ConvertStrToInt(modemDendDelay, defaultModemDendDelay_)) {
+    int32_t delayValue = DEFAULT_DELAY_FOR_MODEM_DEND;
+    if (!ConvertStrToInt(modemDendDelay, delayValue)) {
         TELEPHONY_LOGE("modemDendDelay is invalid: %{public}s", modemDendDelay);
     }
+    defaultModemDendDelay_.store(delayValue);
     WatchParameter(PROP_RETRY_STRATEGY_ALLOW, OnPropChanged, this);
     WatchParameter(PROP_SETUP_FAIL_DELAY, OnPropChanged, this);
     WatchParameter(PROP_MODEM_DEND_DELAY, OnPropChanged, this);
@@ -82,6 +84,10 @@ void ConnectionRetryPolicy::SetMatchedApns(std::vector<sptr<ApnItem>> &apns)
         currentApnIndex_ = 0;
     } else {
         for (int32_t i = 0; i < static_cast<int32_t>(apns.size()); i++) {
+            if (apns[i] == nullptr || matchedApns_[i] == nullptr) {
+                TELEPHONY_LOGE("apns or matchedApns_ is null");
+                continue;
+            }
             if (apns[i]->attr_.profileId_ != matchedApns_[i]->attr_.profileId_) {
                 TELEPHONY_LOGI("reset currentApnIndex");
                 currentApnIndex_ = 0;
@@ -112,7 +118,7 @@ int64_t ConnectionRetryPolicy::GetNextRetryDelay(std::string apnType, int32_t ca
             DEFAULT_DELAY_FOR_INTERNAL_DEFAULT_APN_S;
     } else if (apnType == DATA_CONTEXT_ROLE_DEFAULT) {
         if (scene == RetryScene::RETRY_SCENE_MODEM_DEACTIVATE) {
-            retryDelay += defaultModemDendDelay_;
+            retryDelay += defaultModemDendDelay_.load();
         } else {
             retryDelay += defaultSetupFailDelay_;
         }
@@ -160,14 +166,16 @@ void ConnectionRetryPolicy::OnPropChanged(const char *key, const char *value, vo
             TELEPHONY_LOGE("invalid value: %{public}s", value);
         }
     } else if ((strcmp(key, PROP_MODEM_DEND_DELAY) == 0)) {
-        if (!ConvertStrToInt(value, defaultModemDendDelay_)) {
+        int32_t delayValue = DEFAULT_DELAY_FOR_MODEM_DEND;
+        if (!ConvertStrToInt(value, delayValue)) {
             TELEPHONY_LOGE("invalid value: %{public}s", value);
         }
+        defaultModemDendDelay_.store(delayValue);
     } else {
         TELEPHONY_LOGI("invalid key: %{public}s", key);
     }
     TELEPHONY_LOGI("prop change: allow=%{public}d, delay=%{public}d,%{public}d", isPropOn_, defaultSetupFailDelay_,
-        defaultModemDendDelay_);
+        defaultModemDendDelay_.load());
 }
 
 DisConnectionReason ConnectionRetryPolicy::ConvertPdpErrorToDisconnReason(int32_t reason)

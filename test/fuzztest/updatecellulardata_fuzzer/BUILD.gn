@@ -32,7 +32,7 @@ ohos_fuzztest("UpdateCellularDataFuzzTest") {
   ]
 
   deps = [
-    "$SOURCE_DIR:tel_cellular_data",
+    "$SOURCE_DIR:tel_cellular_data_static",
     "$SOURCE_DIR/frameworks/native:tel_cellular_data_api",
   ]
 
@@ -54,6 +54,7 @@ ohos_fuzztest("UpdateCellularDataFuzzTest") {
     "data_share:datashare_common",
     "data_share:datashare_consumer",
     "eventhandler:libeventhandler",
+    "ffrt:libffrt",
     "hilog:libhilog",
     "init:libbegetutil",
     "ipc:ipc_single",
@@ -79,15 +80,11 @@ ohos_fuzztest("UpdateCellularDataFuzzTest") {
     "-Wno-unused-variable",
     "-fno-omit-frame-pointer",
     "-flto",
-    "-fsanitize=cfi",
-    "-fsanitize-cfi-cross-dso",
     "-fvisibility=hidden",
   ]
 
   ldflags = [
     "-flto",
-    "-fsanitize=cfi",
-    "-fsanitize-cfi-cross-dso",
   ]
 
   sources = [

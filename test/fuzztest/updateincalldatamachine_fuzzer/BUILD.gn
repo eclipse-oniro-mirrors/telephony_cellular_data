@@ -18,6 +18,7 @@ import("//build/test.gni")
 
 ##############################fuzztest##########################################
 ohos_fuzztest("UpdateIncallDataMachineFuzzTest") {
+  branch_protector_ret = "pac_ret"
   module_output_path = "cellular_data/cellular_data"
   module_out_path = module_output_path
   SOURCE_DIR = "../../.."
@@ -32,7 +33,7 @@ ohos_fuzztest("UpdateIncallDataMachineFuzzTest") {
   ]
 
   deps = [
-    "$SOURCE_DIR:tel_cellular_data",
+    "$SOURCE_DIR:tel_cellular_data_static",
     "$SOURCE_DIR/frameworks/native:tel_cellular_data_api",
   ]
 
@@ -50,6 +51,7 @@ ohos_fuzztest("UpdateIncallDataMachineFuzzTest") {
     "data_share:datashare_common",
     "data_share:datashare_consumer",
     "eventhandler:libeventhandler",
+    "ffrt:libffrt",
     "hilog:libhilog",
     "init:libbegetutil",
     "netmanager_base:net_conn_manager_if",
@@ -68,20 +70,15 @@ ohos_fuzztest("UpdateIncallDataMachineFuzzTest") {
     "-Wno-unused-variable",
     "-fno-omit-frame-pointer",
     "-flto",
-    "-fsanitize=cfi",
-    "-fsanitize-cfi-cross-dso",
     "-fvisibility=hidden",
   ]
 
   ldflags = [
     "-flto",
-    "-fsanitize=cfi",
-    "-fsanitize-cfi-cross-dso",
   ]
 
   sources = [
     "$SOURCE_DIR/test/fuzztest/common_fuzzer/adddatatoken_fuzzer.cpp",
-    "$SOURCE_DIR/test/fuzztest/common_fuzzer/incalldatastatemachine_fuzzer.cpp",
     "updateincalldatamachine_fuzzer.cpp",
   ]
 }

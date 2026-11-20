@@ -23,36 +23,37 @@ namespace OHOS {
 namespace Telephony {
 class IncallDataStateMachine : public StateMachine, public std::enable_shared_from_this<IncallDataStateMachine> {
 public:
-    IncallDataStateMachine(
-        int32_t slotId, std::weak_ptr<TelEventHandler> &&cellularDataHandler, sptr<ApnManager> &apnManager)
-        : StateMachine("IncallDataStateMachine"), cellularDataHandler_(std::move(cellularDataHandler)),
-          apnManager_(apnManager), slotId_(slotId)
-    {}
+    IncallDataStateMachine() : StateMachine("IncallDataStateMachine") {}
     ~IncallDataStateMachine() = default;
-    sptr<State> GetCurrentState() const;
+    std::shared_ptr<State> GetCurrentState() const;
     int32_t GetSlotId() const;
     int32_t GetCallState() const;
     bool HasAnyConnectedState() const;
     void UpdateCallState(int32_t state);
-    void Init(int32_t callState);
+    void Init(int32_t callState, int32_t slotId, std::weak_ptr<TelEventHandler> &&cellularDataHandler,
+        sptr<ApnManager> &apnManager);
     bool IsSecondaryActiveState() const;
     void DeInit();
 
 protected:
-    sptr<State> idleState_;
-    sptr<State> secondaryActiveState_;
-    sptr<State> activatingSecondaryState_;
-    sptr<State> activatedSecondaryState_;
-    sptr<State> deactivatingSecondaryState_;
-    sptr<State> currentState_;
+    std::shared_ptr<State> idleState_ = nullptr;
+    std::shared_ptr<State> secondaryActiveState_ = nullptr;
+    std::shared_ptr<State> activatingSecondaryState_ = nullptr;
+    std::shared_ptr<State> activatedSecondaryState_ = nullptr;
+    std::shared_ptr<State> deactivatingSecondaryState_ = nullptr;
+    std::shared_ptr<State> currentState_  = nullptr;
     std::weak_ptr<TelEventHandler> cellularDataHandler_;
     sptr<ApnManager> apnManager_;
 
 private:
-    void SetCurrentState(const sptr<State> &&state);
+    void SetCurrentState(std::shared_ptr<State> state);
     bool IsIncallDataSwitchOn();
     bool IsSecondaryCanActiveData();
     bool CanActiveDataByRadioTech();
+    int32_t GetTargetDataSlotId(int32_t defSlotId);
+    void SetPrimarySlot(int32_t targetSlotId);
+    bool CheckBackupNetworkIfAllow(int32_t targetSlotId);
+    void SwitchIncallDataSlot();
 
 private:
     friend class IdleState;
@@ -110,6 +111,7 @@ private:
     bool ProcessCallEnded(const AppExecFwk::InnerEvent::Pointer &event);
     bool ProcessSettingsOff(const AppExecFwk::InnerEvent::Pointer &event);
     bool ProcessDsdsChanged(const AppExecFwk::InnerEvent::Pointer &event);
+    bool ProcessCallStateCheck(const AppExecFwk::InnerEvent::Pointer &event);
 
 private:
     using Fun = std::function<bool(const AppExecFwk::InnerEvent::Pointer &data)>;
@@ -122,6 +124,8 @@ private:
             [this](const AppExecFwk::InnerEvent::Pointer &data) { return ProcessSettingsOff(data); } },
         { CellularDataEventCode::MSG_SM_INCALL_DATA_DSDS_CHANGED,
             [this](const AppExecFwk::InnerEvent::Pointer &data) { return ProcessDsdsChanged(data); } },
+        { CellularDataEventCode::MSG_SM_INCALL_DATA_CALL_STATE_CHECK,
+            [this](const AppExecFwk::InnerEvent::Pointer &data) { return ProcessCallStateCheck(data); } },
     };
     std::weak_ptr<IncallDataStateMachine> stateMachine_;
 };

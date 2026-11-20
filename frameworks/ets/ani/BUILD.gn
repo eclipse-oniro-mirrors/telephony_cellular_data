@@ -45,12 +45,21 @@ ohos_static_library("cellular_data_ani_cxx") {
     "$SUBSYSTEM_DIR/cellular_data/frameworks/native:tel_cellular_data_api",
   ]
   external_deps = [
+    "ability_base:want",
+    "ability_runtime:ability_manager",
+    "ability_runtime:ability_context_native",
+    "ability_runtime:abilitykit_native",
+    "ability_runtime:ani_base_context",
+    "ability_runtime:ani_common",
+    "ability_runtime:ui_extension",
+    "ace_engine:ace_uicontent",
     "c_utils:utils",
     "core_service:libtel_common",
     "core_service:tel_core_service_api",
     "hilog:libhilog",
     "init:libbegetutil",
     "napi:ace_napi",
+    "node:node_header_notice",
     "rust_cxx:cxx_cppdeps",
     "ipc:ipc_single"
   ]
@@ -68,7 +77,9 @@ ohos_rust_shared_library("cellular_data_ani") {
   }
 
   sources = [ "src/lib.rs" ]
-  
+
+  version_script = "libcellular_data_ani.map"
+
   external_deps = [
     "runtime_core:ani",
     "netmanager_base:ani_rs",

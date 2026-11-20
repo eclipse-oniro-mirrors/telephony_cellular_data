@@ -51,6 +51,7 @@ public:
     MOCK_METHOD1(UpdateOperatorConfigs, int32_t(int32_t));
     MOCK_METHOD1(GetRadioProtocolTech, int32_t(int32_t));
     MOCK_METHOD1(GetRadioProtocol, void(int32_t));
+    MOCK_METHOD1(GetRadioProtocolSlotIdByModemId, int32_t(int32_t));
     MOCK_METHOD1(GetDsdsMode, int32_t(int32_t &));
     MOCK_METHOD1(SetDsdsMode, int32_t(int32_t));
     MOCK_METHOD1(GetLocaleFromDefaultSim, std::u16string(int32_t));
@@ -131,7 +132,8 @@ public:
     MOCK_METHOD2(GetAllSimAccountInfoList, int32_t(bool, std::vector<IccAccountInfo> &));
     MOCK_METHOD3(InsertEsimData, int32_t(const std::string &, int32_t, const std::string &));
     MOCK_METHOD2(GetSimLabel, int32_t(int32_t, SimLabel &));
-    MOCK_METHOD2(SetSimLabelIndex, int32_t(const std::string &, int32_t));
+    MOCK_METHOD2(SetSimLabelIndex, int32_t(int32_t, int32_t));
+    MOCK_METHOD2(SetSimLabelIndexByIccId, int32_t(const std::string &, int32_t));
     MOCK_METHOD1(NotifySimSlotsMapping, int32_t(int32_t));
     MOCK_METHOD1(IsEsim, bool(int32_t));
     MOCK_METHOD1(ClearSimLabel, int32_t(SimType));
@@ -143,8 +145,13 @@ public:
     MOCK_METHOD1(IsModemInitDone, bool(int32_t));
     MOCK_METHOD0(GetMaxSimCount, int32_t(void));
     MOCK_METHOD0(GetRealSimCount, int32_t(void));
-    MOCK_METHOD1(StartMatchSimTimeoutTimer, void(int32_t));
     MOCK_METHOD2(SetMatchSimStateTracker, void(int8_t, int32_t));
+    MOCK_METHOD1(SwapM0M2SimCards, int32_t(int32_t));
+    MOCK_METHOD1(GetOverseasCarrierBySimInfo, std::string(const SimCardInfo &));
+    MOCK_METHOD1(SaveCardFileDetectData, int32_t(const CardFileDetectData &));
+    MOCK_METHOD1(GetAllSimCardInfo, int32_t(std::vector<SimCardInfo> &));
+    MOCK_METHOD2(SetSpecifiedIccidBySlotId, void(int32_t, std::string &));
+    MOCK_METHOD2(UpdateDBActiveByIccId, int32_t(const std::string, int32_t));
 };
 }  // namespace Telephony
 }  // namespace OHOS

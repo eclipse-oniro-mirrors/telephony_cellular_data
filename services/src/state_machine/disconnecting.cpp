@@ -29,7 +29,7 @@ void Disconnecting::StateBegin()
         return;
     }
     isActive_ = true;
-    stateMachine->SetCurrentState(sptr<State>(this));
+    stateMachine->SetCurrentState(shared_from_this());
 }
 
 void Disconnecting::StateEnd()
@@ -50,10 +50,10 @@ void Disconnecting::ProcessDisconnectTimeout(const AppExecFwk::InnerEvent::Point
         TELEPHONY_LOGE("stateMachine is null");
         return;
     }
-    if (connectId != stateMachine->connectId_) {
+    if (connectId != stateMachine->connectId_.load()) {
         return;
     }
-    Inactive *inActive = static_cast<Inactive *>(stateMachine->inActiveState_.GetRefPtr());
+    auto inActive = std::static_pointer_cast<Inactive>(stateMachine->inActiveState_);
     if (inActive == nullptr) {
         TELEPHONY_LOGE("inActive is null");
         return;
@@ -71,7 +71,7 @@ void Disconnecting::ProcessRilAdapterHostDied(const AppExecFwk::InnerEvent::Poin
         TELEPHONY_LOGE("stateMachine is null");
         return;
     }
-    Inactive *inActive = static_cast<Inactive *>(stateMachine->inActiveState_.GetRefPtr());
+    auto inActive = std::static_pointer_cast<Inactive>(stateMachine->inActiveState_);
     if (inActive == nullptr) {
         TELEPHONY_LOGE("inActive is null");
         return;
@@ -93,7 +93,7 @@ void Disconnecting::ProcessRilDeactivateDataCall(const AppExecFwk::InnerEvent::P
         TELEPHONY_LOGE("stateMachine is null");
         return;
     }
-    Inactive *inActive = static_cast<Inactive *>(stateMachine->inActiveState_.GetRefPtr());
+    auto inActive = std::static_pointer_cast<Inactive>(stateMachine->inActiveState_);
     if (inActive == nullptr) {
         TELEPHONY_LOGE("inActive is null");
         return;
@@ -106,8 +106,8 @@ void Disconnecting::ProcessRilDeactivateDataCall(const AppExecFwk::InnerEvent::P
         stateMachine->TransitionTo(stateMachine->inActiveState_);
         return;
     }
-    if (stateMachine->connectId_ != rilInfo->flag) {
-        TELEPHONY_LOGE("connectId is %{public}d, flag is %{public}d", stateMachine->connectId_, rilInfo->flag);
+    if (stateMachine->connectId_.load() != rilInfo->flag) {
+        TELEPHONY_LOGE("connectId is %{public}d, flag is %{public}d", stateMachine->connectId_.load(), rilInfo->flag);
         return;
     }
     TELEPHONY_LOGI("RadioResponseInfo error is %{public}d", static_cast<int32_t>(rilInfo->error));

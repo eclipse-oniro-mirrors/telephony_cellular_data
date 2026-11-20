@@ -15,9 +15,11 @@
 
 #include "cellular_data_controller.h"
 
+#include "cellular_data_settings_rdb_helper.h"
 #include "core_manager_inner.h"
 #include "network_search_callback.h"
-
+static constexpr int32_t SIM_ACCOUNT_LOADED_REGISTER = 0;
+constexpr const char *SIM_ACCOUNT_LOADED = "SIM_ACCOUNT_LOADED";
 namespace OHOS {
 namespace Telephony {
 using namespace NetManagerStandard;
@@ -72,15 +74,6 @@ int32_t CellularDataController::SetCellularDataEnable(bool userDataEnabled)
         return TELEPHONY_ERR_LOCAL_PTR_NULL;
     }
     return cellularDataHandler_->SetCellularDataEnable(userDataEnabled);
-}
-
-int32_t CellularDataController::GetIntelligenceSwitchState(bool &switchState)
-{
-    if (cellularDataHandler_ == nullptr) {
-        TELEPHONY_LOGE("Slot%{public}d: cellularDataHandler_ is null", slotId_);
-        return TELEPHONY_ERR_LOCAL_PTR_NULL;
-    }
-    return cellularDataHandler_->GetIntelligenceSwitchState(switchState);
 }
 
 int32_t CellularDataController::SetIntelligenceSwitchEnable(bool userDataEnabled)
@@ -155,24 +148,6 @@ bool CellularDataController::RequestNet(const NetRequest &request)
     return cellularDataHandler_->RequestNet(request);
 }
 
-bool CellularDataController::AddUid(const NetRequest &request)
-{
-    if (cellularDataHandler_ == nullptr) {
-        TELEPHONY_LOGE("Slot%{public}d: cellularDataHandler_ is null", slotId_);
-        return false;
-    }
-    return cellularDataHandler_->AddUid(request);
-}
-
-bool CellularDataController::RemoveUid(const NetRequest &request)
-{
-    if (cellularDataHandler_ == nullptr) {
-        TELEPHONY_LOGE("Slot%{public}d: cellularDataHandler_ is null", slotId_);
-        return false;
-    }
-    return cellularDataHandler_->RemoveUid(request);
-}
-
 void CellularDataController::AsynchronousRegister()
 {
     if (CoreManagerInner::GetInstance().IsInitFinished()) {
@@ -212,6 +187,7 @@ void CellularDataController::RegisterEvents()
     coreInner.RegisterCoreNotify(slotId_, cellularDataHandler_, RadioEvent::RADIO_SIM_STATE_CHANGE, nullptr);
     coreInner.RegisterCoreNotify(slotId_, cellularDataHandler_, RadioEvent::RADIO_SIM_RECORDS_LOADED, nullptr);
     coreInner.RegisterCoreNotify(slotId_, cellularDataHandler_, RadioEvent::RADIO_SIM_ACCOUNT_LOADED, nullptr);
+    cellularDataHandler_->ReportEventToChr(slotId_, SIM_ACCOUNT_LOADED, SIM_ACCOUNT_LOADED_REGISTER);
     coreInner.RegisterCoreNotify(slotId_, cellularDataHandler_, RadioEvent::RADIO_PS_CONNECTION_ATTACHED, nullptr);
     coreInner.RegisterCoreNotify(slotId_, cellularDataHandler_, RadioEvent::RADIO_PS_CONNECTION_DETACHED, nullptr);
     coreInner.RegisterCoreNotify(slotId_, cellularDataHandler_, RadioEvent::RADIO_PS_ROAMING_OPEN, nullptr);
@@ -227,6 +203,7 @@ void CellularDataController::RegisterEvents()
     coreInner.RegisterCoreNotify(slotId_, cellularDataHandler_, RadioEvent::RADIO_RIL_ADAPTER_HOST_DIED, nullptr);
     coreInner.RegisterCoreNotify(slotId_, cellularDataHandler_, RadioEvent::RADIO_FACTORY_RESET, nullptr);
     coreInner.RegisterCoreNotify(slotId_, cellularDataHandler_, RadioEvent::RADIO_NV_REFRESH_FINISHED, nullptr);
+    coreInner.RegisterCoreNotify(slotId_, cellularDataHandler_, RadioEvent::RADIO_RESIDENT_NETWORK_CHANGE, nullptr);
     
     if (slotId_ == 0) {
         sptr<NetworkSearchCallback> networkSearchCallback = sptr<NetworkSearchCallback>::MakeSptr();
@@ -325,8 +302,7 @@ bool CellularDataController::ChangeConnectionForDsds(bool enable) const
         TELEPHONY_LOGE("Slot%{public}d: cellularDataHandler is null", slotId_);
         return false;
     }
-    cellularDataHandler_->ChangeConnectionForDsds(enable);
-    return true;
+    return cellularDataHandler_->ChangeConnectionForDsds(enable);
 }
 
 bool CellularDataController::ClearAllConnections(DisConnectionReason reason) const
@@ -411,6 +387,7 @@ void CellularDataController::SystemAbilityStatusChangeListener::OnRemoveSystemAb
             break;
         case DISTRIBUTED_KV_DATA_SERVICE_ABILITY_ID:
             TELEPHONY_LOGE("DISTRIBUTED_KV_DATA_SERVICE_ABILITY_ID stopped");
+            CellularDataSettingsRdbHelper::GetInstance()->ReleaseSettingsHelper();
             break;
         default:
             TELEPHONY_LOGE("systemAbilityId is invalid");
@@ -440,7 +417,7 @@ int32_t CellularDataController::GetDataRecoveryState()
 {
     if (cellularDataHandler_ == nullptr) {
         TELEPHONY_LOGE("Slot%{public}d: cellularDataHandler is null", slotId_);
-        return false;
+        return -1;
     }
     return cellularDataHandler_->GetDataRecoveryState();
 }
@@ -461,18 +438,7 @@ bool CellularDataController::EstablishAllApnsIfConnectable() const
         return false;
     }
     TELEPHONY_LOGI("EstablishAllApnsIfConnectable slot%{public}d", slotId_);
-    cellularDataHandler_->EstablishAllApnsIfConnectable();
-    return true;
-}
-
-bool CellularDataController::ReleaseCellularDataConnection() const
-{
-    if (cellularDataHandler_ == nullptr) {
-        TELEPHONY_LOGE("Slot%{public}d: cellularDataHandler is null", slotId_);
-        return false;
-    }
-    TELEPHONY_LOGD("ReleaseCellularDataConnection slot%{public}d", slotId_);
-    cellularDataHandler_->ReleaseCellularDataConnection();
+    cellularDataHandler_->SendEvent(CellularDataEventCode::MSG_ESTABLISH_ALL_APNS_IF_CONNECTABLE);
     return true;
 }
 

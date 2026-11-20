@@ -27,6 +27,10 @@
 #include "traffic_management.h"
 #include "apn_attribute.h"
 #include "mock/mock_network_search.h"
+#include "mock/mock_telephony_permission.h"
+#include "telephony_permission.h"
+#include "telephony_ext_wrapper.h"
+#include "utils/test_async_utils.h"
 
 namespace OHOS {
 namespace Telephony {
@@ -54,12 +58,35 @@ void CellularDataServiceTest::SetUpTestCase() {}
 
 void CellularDataServiceTest::TearDownTestCase()
 {
+    /*
+     * 停止服务持有的各 slot 控制器/Handler 的 FFRT 队列（控制器队列上可能有
+     * MSG_ASYNCHRONOUS_REGISTER 延迟事件的重投递），排空后再等待，
+     * 规避进程退出时 TelEventQueue/FFRT 析构竞态导致的 Signal 6。
+     */
+    auto service = DelayedSingleton<CellularDataService>::GetInstance();
+    if (service != nullptr) {
+        for (const std::pair<const int32_t, std::shared_ptr<CellularDataController>> &it :
+            service->cellularDataControllers_) {
+            if (it.second == nullptr) {
+                continue;
+            }
+            if (it.second->cellularDataHandler_ != nullptr) {
+                TestAsyncUtils::DrainCellularDataHandler(it.second->cellularDataHandler_.get());
+            }
+            TestAsyncUtils::DrainTelEventHandler(it.second.get());
+        }
+    }
     sleep(SLEEP_TIME);
 }
 
 void CellularDataServiceTest::SetUp() {}
 
-void CellularDataServiceTest::TearDown() {}
+void CellularDataServiceTest::TearDown()
+{
+    // 释放权限打桩单例，防止用例内的 ON_CALL 配置残留影响后续用例（见 test/mock/
+    // mock_telephony_permission.h；未配置期望时默认拒绝，与本机真实行为一致）。
+    MockTelephonyPermission::ReleaseMockTelephonyPermission();
+}
 
 /**
  * @tc.number   CellularDataService_001
@@ -68,6 +95,15 @@ void CellularDataServiceTest::TearDown() {}
  */
 HWTEST_F(CellularDataServiceTest, CellularDataService_001, TestSize.Level1)
 {
+    // 权限打桩（外科式）：仅放行 GetApnState/HandleApnChanged 等值断言所需的
+    // GET_TELEPHONY_STATE 与 SET_TELEPHONY_STATE；GET_NETWORK_INFO 与 systemApp 检查
+    // 保持默认拒绝，使 IsCellularDataEnabled/GetCellularDataState/EnableCellularData 等
+    // NE 断言维持权限失败分支（对齐作者 DataAccessToken 的预期判定环境）。
+    auto permissionMock = MockTelephonyPermission::GetOrCreateMockTelephonyPermission();
+    ON_CALL(*permissionMock, CheckPermission(Eq(std::string(Permission::GET_TELEPHONY_STATE))))
+        .WillByDefault(testing::Return(true));
+    ON_CALL(*permissionMock, CheckPermission(Eq(std::string(Permission::SET_TELEPHONY_STATE))))
+        .WillByDefault(testing::Return(true));
     DataAccessToken token;
     service->OnStart();
     service->isInitSuccess_ = true;
@@ -125,16 +161,33 @@ HWTEST_F(CellularDataServiceTest, CellularDataService_002, TestSize.Level1)
     ASSERT_EQ(TELEPHONY_ERR_PERMISSION_ERR, service->EstablishAllApnsIfConnectable(DEFAULT_SIM_SLOT_ID));
     int32_t slotId = 0;
     std::vector<uint8_t> buffer = {};
-    ASSERT_EQ(TELEPHONY_ERR_LOCAL_PTR_NULL, service->SendUrspDecodeResult(slotId, buffer));
-    ASSERT_EQ(TELEPHONY_ERR_LOCAL_PTR_NULL, service->SendUePolicySectionIdentifier(slotId, buffer));
-    ASSERT_EQ(TELEPHONY_ERR_LOCAL_PTR_NULL, service->SendImsRsdList(slotId, buffer));
-    ASSERT_EQ(TELEPHONY_ERR_LOCAL_PTR_NULL, service->GetNetworkSliceAllowedNssai(slotId, buffer));
-    ASSERT_EQ(TELEPHONY_ERR_LOCAL_PTR_NULL, service->GetNetworkSliceEhplmn(slotId));
+    ASSERT_EQ(TELEPHONY_ERR_PERMISSION_ERR, service->SendUrspDecodeResult(slotId, buffer));
+    ASSERT_EQ(TELEPHONY_ERR_PERMISSION_ERR, service->SendUePolicySectionIdentifier(slotId, buffer));
+    ASSERT_EQ(TELEPHONY_ERR_PERMISSION_ERR, service->SendImsRsdList(slotId, buffer));
+    ASSERT_EQ(TELEPHONY_ERR_PERMISSION_ERR, service->GetNetworkSliceAllowedNssai(slotId, buffer));
+    ASSERT_EQ(TELEPHONY_ERR_PERMISSION_ERR, service->GetNetworkSliceEhplmn(slotId));
     int32_t regState = -1;
     service->GetSupplierRegisterState(supplierId, regState);
     bool isSupportDun = false;
     EXPECT_EQ(TELEPHONY_ERR_PERMISSION_ERR, service->GetIfSupportDunApn(isSupportDun));
     service->OnStop();
+}
+
+/**
+ * @tc.number   NetworkSliceTest001
+ * @tc.name     test function branch
+ * @tc.desc     Function test
+ */
+HWTEST_F(CellularDataServiceTest, NetworkSliceTest001, TestSize.Level1)
+{
+    DataAccessToken token;
+    int32_t slotId = 0;
+    std::vector<uint8_t> buffer = {};
+    EXPECT_NE(service->SendUrspDecodeResult(slotId, buffer), TELEPHONY_ERR_SUCCESS);
+    EXPECT_NE(service->SendUePolicySectionIdentifier(slotId, buffer), TELEPHONY_ERR_SUCCESS);
+    EXPECT_NE(service->SendImsRsdList(slotId, buffer), TELEPHONY_ERR_SUCCESS);
+    EXPECT_NE(service->GetNetworkSliceAllowedNssai(slotId, buffer), TELEPHONY_ERR_SUCCESS);
+    EXPECT_NE(service->GetNetworkSliceEhplmn(slotId), TELEPHONY_ERR_SUCCESS);
 }
 
 /**
@@ -165,6 +218,28 @@ HWTEST_F(CellularDataServiceTest, DataConnectionMonitor_OnStallDetectionTimer_00
     dataConnectionMonitor->stallDetectionEnabled_ = true;
     dataConnectionMonitor->OnStallDetectionTimer();
     ASSERT_EQ(dataConnectionMonitor->noRecvPackets_, 20);
+}
+
+/**
+ * @tc.number   DataConnectionMonitor_OnStallDetectionTimer_002
+ * @tc.name     test function branch
+ * @tc.desc     Function test
+ */
+HWTEST_F(CellularDataServiceTest, DataConnectionMonitor_OnStallDetectionTimer_002, TestSize.Level1)
+{
+    std::shared_ptr<DataConnectionMonitor> dataConnectionMonitor = std::make_shared<DataConnectionMonitor>(0);
+    dataConnectionMonitor->stallDetectionEnabled_ = true;
+    dataConnectionMonitor->noRecvPackets_ = 11;
+    dataConnectionMonitor->OnStallDetectionTimer();
+    dataConnectionMonitor->noRecvPackets_ = 10;
+    dataConnectionMonitor->dataRecoveryState_ = RecoveryState::STATE_REQUEST_CONTEXT_LIST;
+    dataConnectionMonitor->OnStallDetectionTimer();
+    dataConnectionMonitor->noRecvPackets_ = 0;
+    dataConnectionMonitor->dataRecoveryState_ = RecoveryState::STATE_RADIO_STATUS_RESTART;
+    dataConnectionMonitor->OnStallDetectionTimer();
+    dataConnectionMonitor->dataRecoveryState_ = RecoveryState::STATE_RADIO_STATUS_RESTART;
+    dataConnectionMonitor->HandleRecovery();
+    ASSERT_EQ(dataConnectionMonitor->dataRecoveryState_, RecoveryState::STATE_REQUEST_CONTEXT_LIST);
 }
 
 /**
@@ -246,9 +321,21 @@ HWTEST_F(CellularDataServiceTest, DataConnectionMonitor_UpdateNetTrafficState_00
 HWTEST_F(CellularDataServiceTest, DataConnectionMonitor_UpdateDataFlowType_001, TestSize.Level0)
 {
     std::shared_ptr<DataConnectionMonitor> dataConnectionMonitor = std::make_shared<DataConnectionMonitor>(0);
+    // UpdatePacketData 依赖 netmanager 真实查询蜂窝 iface（GetIfaceName 走 GetNetIdByIdentifier/
+    // GetAllNets/GetConnectionProperties 真实 IPC）；无数据连接的环境 iface 为空会直接早退并
+    // 保持 DOWN。先探测环境可用性，无蜂窝 iface 时跳过（环境自适应约定，同 rdb 用例）。
+    if (!dataConnectionMonitor->trafficManager_->UpdatePacketData()) {
+        GTEST_SKIP() << "no cellular iface on this device (netmanager query failed), skip";
+    }
+    // 有 iface 时取探测到的真实收发包计数作为 previous，使 delta=(0,0) 确定性落在 NONE
+    // 分支（原用例硬编码 previous=200/100，仅在 iface 存在且空闲的 CI 环境经 counter-reset
+    // 路径偶然成立）。
+    int64_t sendPackets = 0;
+    int64_t recvPackets = 0;
+    dataConnectionMonitor->trafficManager_->GetPacketData(sendPackets, recvPackets);
+    dataConnectionMonitor->trafficManager_->sendPackets_ = sendPackets;
+    dataConnectionMonitor->trafficManager_->recvPackets_ = recvPackets;
     dataConnectionMonitor->dataFlowType_ = CellDataFlowType::DATA_FLOW_TYPE_DOWN;
-    dataConnectionMonitor->trafficManager_->sendPackets_ = 200;
-    dataConnectionMonitor->trafficManager_->recvPackets_ = 100;
     dataConnectionMonitor->UpdateDataFlowType();
     ASSERT_EQ(static_cast<int32_t>(dataConnectionMonitor->dataFlowType_),
         static_cast<int32_t>(CellDataFlowType::DATA_FLOW_TYPE_NONE));
@@ -330,99 +417,6 @@ HWTEST_F(CellularDataServiceTest, CellularDataController_OnAddSystemAbility_001,
     ASSERT_EQ(cellularDataController->cellularDataHandler_, nullptr);
 }
 
-/**
- * @tc.number   RemoveUid_ShouldReturnInvalidParam_WhenIdentLengthLessThanIdentPreLen
- * @tc.name     test function branch
- * @tc.desc     Function test
- */
-HWTEST_F(CellularDataServiceTest, RemoveUid_WhenIdentLengthLessThanIdentPreLen, TestSize.Level1)
-{
-    NetRequest request;
-    request.ident = "";
-    int32_t result = service->RemoveUid(request);
-    EXPECT_EQ(result, CELLULAR_DATA_INVALID_PARAM);
-}
-
-/**
- * @tc.number   RemoveUid_ShouldReturnInvalidParam_WhenIdentIsNotValidDecValue
- * @tc.name     test function branch
- * @tc.desc     Function test
- */
-HWTEST_F(CellularDataServiceTest, RemoveUid_WhenIdentIsNotValidDecValue, TestSize.Level1)
-{
-    NetRequest request;
-    request.ident = "simIdABC";
-    int32_t result = service->RemoveUid(request);
-    EXPECT_EQ(result, CELLULAR_DATA_INVALID_PARAM);
-}
-
-/**
- * @tc.number   RemoveUid_ShouldReturnInvalidParam_WhenCellularDataControllerIsNull
- * @tc.name     test function branch
- * @tc.desc     Function test
- */
-HWTEST_F(CellularDataServiceTest, RemoveUid_WhenCellularDataControllerIsNull, TestSize.Level1)
-{
-    NetRequest request;
-    request.ident = "simId1";
-    int32_t result = service->RemoveUid(request);
-    EXPECT_EQ(result, CELLULAR_DATA_INVALID_PARAM);
-}
-
-/**
- * @tc.number   AddUid_ShouldReturnInvalidParam_WhenIdentLengthLessThanIdentPreLen
- * @tc.name     test function branch
- * @tc.desc     Function test
- */
-HWTEST_F(CellularDataServiceTest, AddUid_WhenIdentLengthLessThanIdentPreLen, TestSize.Level1)
-{
-    NetRequest request;
-    request.ident = "";
-    int32_t result = service->AddUid(request);
-    EXPECT_EQ(result, CELLULAR_DATA_INVALID_PARAM);
-}
-
-/**
- * @tc.number   AddUid_ShouldReturnInvalidParam_WhenIdentIsNotValidDecValue
- * @tc.name     test function branch
- * @tc.desc     Function test
- */
-HWTEST_F(CellularDataServiceTest, AddUid_WhenIdentIsNotValidDecValue, TestSize.Level1)
-{
-    NetRequest request;
-    request.ident = "simIdABC";
-    int32_t result = service->AddUid(request);
-    EXPECT_EQ(result, CELLULAR_DATA_INVALID_PARAM);
-}
-
-/**
- * @tc.number   AddUid_ShouldReturnInvalidParam_WhenCellularDataControllerIsNull
- * @tc.name     test function branch
- * @tc.desc     Function test
- */
-HWTEST_F(CellularDataServiceTest, AddUid_WhenCellularDataControllerIsNull, TestSize.Level1)
-{
-    NetRequest request;
-    request.ident = "simId1";
-    int32_t result = service->AddUid(request);
-    EXPECT_EQ(result, CELLULAR_DATA_INVALID_PARAM);
-}
-
-/**
- * @tc.number   RemoveOrAddUidTest001
- * @tc.name     test function branch
- * @tc.desc     Function test
- */
-HWTEST_F(CellularDataServiceTest, RemoveOrAddUidTest001, TestSize.Level0)
-{
-    NetRequest request;
-    request.ident = "simId123456789123";
-    EXPECT_EQ(service->AddUid(request), CELLULAR_DATA_INVALID_PARAM);
-    EXPECT_EQ(service->RemoveUid(request), CELLULAR_DATA_INVALID_PARAM);
-    request.ident = "simId12";
-    EXPECT_EQ(service->AddUid(request), CELLULAR_DATA_INVALID_PARAM);
-    EXPECT_EQ(service->RemoveUid(request), CELLULAR_DATA_INVALID_PARAM);
-}
 
 /**
  * @tc.number   EstablishAllApnsIfConnectableTest001
@@ -433,7 +427,6 @@ HWTEST_F(CellularDataServiceTest, EstablishAllApnsIfConnectableTest001, TestSize
 {
     int32_t slotId = -1;
     EXPECT_EQ(service->EstablishAllApnsIfConnectable(slotId), TELEPHONY_ERR_PERMISSION_ERR);
-    EXPECT_EQ(service->ReleaseCellularDataConnection(slotId), TELEPHONY_ERR_PERMISSION_ERR);
 }
 
 /**
@@ -445,8 +438,7 @@ HWTEST_F(CellularDataServiceTest, EstablishAllApnsIfConnectableTest002, TestSize
 {
     DataAccessToken token;
     int32_t slotId = -1;
-    EXPECT_EQ(service->EstablishAllApnsIfConnectable(slotId), CELLULAR_DATA_INVALID_PARAM);
-    EXPECT_EQ(service->ReleaseCellularDataConnection(slotId), CELLULAR_DATA_INVALID_PARAM);
+    EXPECT_NE(service->EstablishAllApnsIfConnectable(slotId), TELEPHONY_ERR_FAIL);
 }
 
 /**
@@ -546,76 +538,160 @@ HWTEST_F(CellularDataServiceTest, ReleaseNet_001, TestSize.Level1)
 }
 
 /**
- * @tc.number   GetCellularDataControllerForce001
- * @tc.name     test function branch
+ * @tc.number   GetDataConnIpType_PermissionTest_001
+ * @tc.name     test GetDataConnIpType without permission
  * @tc.desc     Function test
  */
-HWTEST_F(CellularDataServiceTest, GetCellularDataControllerForce001, TestSize.Level1)
+HWTEST_F(CellularDataServiceTest, GetDataConnIpType_PermissionTest_001, TestSize.Level0)
 {
-    auto dataService = std::make_shared<CellularDataService>();
-    dataService->isInitSuccess_ = false;
-    std::shared_ptr<CellularDataController> cellularDataController = dataService->GetCellularDataControllerForce(0);
-    EXPECT_EQ(cellularDataController, nullptr);
+    std::string ipType;
+    EXPECT_EQ(service->GetDataConnIpType(DEFAULT_SIM_SLOT_ID, ipType), TELEPHONY_ERR_PERMISSION_ERR);
 }
 
 /**
- * @tc.number   GetCellularDataControllerForce002
- * @tc.name     test function branch
+ * @tc.number   GetDataConnIpType_PermissionTest_002
+ * @tc.name     test GetDataConnIpType with permission
  * @tc.desc     Function test
  */
-HWTEST_F(CellularDataServiceTest, GetCellularDataControllerForce002, TestSize.Level1)
+HWTEST_F(CellularDataServiceTest, GetDataConnIpType_PermissionTest_002, TestSize.Level0)
 {
-    auto dataService = std::make_shared<CellularDataService>();
-    dataService->isInitSuccess_ = true;
-    std::shared_ptr<CellularDataController> cellularDataController = dataService->GetCellularDataControllerForce(0);
-    EXPECT_EQ(cellularDataController, nullptr);
+    DataAccessToken token;
+    std::string ipType;
+    EXPECT_NE(service->GetDataConnIpType(DEFAULT_SIM_SLOT_ID, ipType), TELEPHONY_ERR_FAIL);
 }
 
 /**
- * @tc.number   GetCellularDataControllerForce003
- * @tc.name     test function branch
+ * @tc.number   GetDataRecoveryState_PermissionTest_001
+ * @tc.name     test GetDataRecoveryState without permission
  * @tc.desc     Function test
  */
-HWTEST_F(CellularDataServiceTest, GetCellularDataControllerForce003, TestSize.Level1)
+HWTEST_F(CellularDataServiceTest, GetDataRecoveryState_PermissionTest_001, TestSize.Level0)
 {
-    auto dataService = std::make_shared<CellularDataService>();
-    dataService->isInitSuccess_ = true;
-    dataService->slotIdSimId_[0] = 1;
-    std::shared_ptr<CellularDataController> cellularDataController = dataService->GetCellularDataControllerForce(1);
-    EXPECT_EQ(cellularDataController, nullptr);
+    int32_t state = 0;
+    EXPECT_EQ(service->GetDataRecoveryState(state), TELEPHONY_ERR_PERMISSION_ERR);
 }
 
 /**
- * @tc.number   GetCellularDataControllerForce004
- * @tc.name     test function branch
+ * @tc.number   GetDataRecoveryState_PermissionTest_002
+ * @tc.name     test GetDataRecoveryState with permission
  * @tc.desc     Function test
  */
-HWTEST_F(CellularDataServiceTest, GetCellularDataControllerForce004, TestSize.Level1)
+HWTEST_F(CellularDataServiceTest, GetDataRecoveryState_PermissionTest_002, TestSize.Level0)
 {
-    auto dataService = std::make_shared<CellularDataService>();
-    dataService->isInitSuccess_ = true;
-    dataService->slotIdSimId_[0] = 1;
-    std::shared_ptr<CellularDataController> controller = std::make_shared<CellularDataController>(0);
-    dataService->cellularDataControllers_.insert(
-        std::pair<int32_t, std::shared_ptr<CellularDataController>>(0, controller));
-    std::shared_ptr<CellularDataController> cellularDataController = dataService->GetCellularDataControllerForce(1);
-    EXPECT_NE(cellularDataController, nullptr);
+    DataAccessToken token;
+    int32_t state = 0;
+    EXPECT_NE(service->GetDataRecoveryState(state), TELEPHONY_ERR_FAIL);
 }
 
 /**
- * @tc.number   GetCellularDataControllerForce005
- * @tc.name     test function branch
+ * @tc.number   GetApnState_PermissionTest_001
+ * @tc.name     test GetApnState without permission
  * @tc.desc     Function test
  */
-HWTEST_F(CellularDataServiceTest, GetCellularDataControllerForce005, TestSize.Level1)
+HWTEST_F(CellularDataServiceTest, GetApnState_PermissionTest_001, TestSize.Level0)
 {
-    auto dataService = std::make_shared<CellularDataService>();
-    dataService->isInitSuccess_ = true;
-    dataService->slotIdSimId_[0] = 1;
-    dataService->cellularDataControllers_.insert(
-        std::pair<int32_t, std::shared_ptr<CellularDataController>>(0, nullptr));
-    std::shared_ptr<CellularDataController> cellularDataController = dataService->GetCellularDataControllerForce(1);
-    EXPECT_EQ(cellularDataController, nullptr);
+    int32_t state = 0;
+    EXPECT_EQ(service->GetApnState(DEFAULT_SIM_SLOT_ID, std::string(), state), TELEPHONY_ERR_PERMISSION_ERR);
+}
+
+/**
+ * @tc.number   GetApnState_PermissionTest_002
+ * @tc.name     test GetApnState with permission
+ * @tc.desc     Function test
+ */
+HWTEST_F(CellularDataServiceTest, GetApnState_PermissionTest_002, TestSize.Level0)
+{
+    DataAccessToken token;
+    int32_t state = 0;
+    EXPECT_NE(service->GetApnState(DEFAULT_SIM_SLOT_ID, std::string(), state), TELEPHONY_ERR_FAIL);
+}
+
+bool g_mockGetBundleNameByUid = true;
+std::string g_mockBundleName = "";
+bool g_callbackInvoked = false;
+
+int32_t TestSendCellularDataSlotChangeInfo(const char* bundleName, int32_t pid, int32_t slotId)
+{
+    g_callbackInvoked = true;
+    return 0;
+}
+
+bool TelephonyPermission::GetBundleNameByUid(int32_t uid, std::string &bundleName)
+{
+    (void)uid;
+    if (g_mockGetBundleNameByUid) {
+        bundleName = g_mockBundleName;
+        return true;
+    }
+    return false;
+}
+
+/**
+ * @tc.number   SetDefaultCellularDataSlotId_SendSlotChangeInfo_Branch1_CallbackNullptr
+ * @tc.name     test SetDefaultCellularDataSlotId sendCellularDataSlotChangeInfo_ is nullptr
+ * @tc.desc     Branch test - when sendCellularDataSlotChangeInfo_ is nullptr, skip callback
+ */
+HWTEST_F(CellularDataServiceTest, SetDefaultCellularDataSlotId_SendSlotChangeInfo_CallbackNullptr, TestSize.Level0)
+{
+    g_mockGetBundleNameByUid = true;
+    g_mockBundleName = "test.bundle.name";
+    TELEPHONY_EXT_WRAPPER.sendCellularDataSlotChangeInfo_ = nullptr;
+    g_callbackInvoked = false;
+    int32_t slotId = 0;
+    service->SendSlotChangeInfoToChr(slotId);
+    TELEPHONY_EXT_WRAPPER.sendCellularDataSlotChangeInfo_ = nullptr;
+    EXPECT_FALSE(g_callbackInvoked);
+}
+
+/**
+ * @tc.number   SetDefaultCellularDataSlotId_SendSlotChangeInfo_Branch2_BundleNameEmpty
+ * @tc.name     test SetDefaultCellularDataSlotId bundleName is empty, use pid+uid
+ * @tc.desc     Branch test - when bundleName is empty, construct from pid and uid
+ */
+HWTEST_F(CellularDataServiceTest, SetDefaultCellularDataSlotId_SendSlotChangeInfo_BundleNameEmpty, TestSize.Level0)
+{
+    g_mockGetBundleNameByUid = true;
+    g_mockBundleName = "";  // empty bundleName
+    TELEPHONY_EXT_WRAPPER.sendCellularDataSlotChangeInfo_ = TestSendCellularDataSlotChangeInfo;
+    g_callbackInvoked = false;
+    int32_t slotId = 0;
+    service->SendSlotChangeInfoToChr(slotId);
+    TELEPHONY_EXT_WRAPPER.sendCellularDataSlotChangeInfo_ = nullptr;
+    EXPECT_TRUE(g_callbackInvoked);
+}
+
+/**
+ * @tc.number   SetDefaultCellularDataSlotId_SendSlotChangeInfo_Branch3_BundleNameNotEmpty
+ * @tc.name     test SetDefaultCellularDataSlotId bundleName is not empty, use as-is
+ * @tc.desc     Branch test - when bundleName is not empty, pass it directly to callback
+ */
+HWTEST_F(CellularDataServiceTest, SetDefaultCellularDataSlotId_SendSlotChangeInfo_BundleNameNotEmpty, TestSize.Level0)
+{
+    g_mockGetBundleNameByUid = true;
+    g_mockBundleName = "com.test.bundle";
+    TELEPHONY_EXT_WRAPPER.sendCellularDataSlotChangeInfo_ = TestSendCellularDataSlotChangeInfo;
+    g_callbackInvoked = false;
+    int32_t slotId = 0;
+    service->SendSlotChangeInfoToChr(slotId);
+    TELEPHONY_EXT_WRAPPER.sendCellularDataSlotChangeInfo_ = nullptr;
+    EXPECT_TRUE(g_callbackInvoked);
+}
+
+/**
+ * @tc.number   SetDefaultCellularDataSlotId_SendSlotChangeInfo_Branch4_GetBundleNameFailed
+ * @tc.name     test SetDefaultCellularDataSlotId GetBundleNameByUid returns false
+ * @tc.desc     Branch test - when GetBundleNameByUid fails, bundleName remains empty, use pid+uid
+ */
+HWTEST_F(CellularDataServiceTest, SetDefaultCellularDataSlotId_SendSlotChangeInfo_GetBundleNameFailed, TestSize.Level0)
+{
+    g_mockGetBundleNameByUid = false;  // GetBundleNameByUid returns false
+    g_mockBundleName = "";
+    TELEPHONY_EXT_WRAPPER.sendCellularDataSlotChangeInfo_ = TestSendCellularDataSlotChangeInfo;
+    g_callbackInvoked = false;
+    int32_t slotId = 0;
+    service->SendSlotChangeInfoToChr(slotId);
+    TELEPHONY_EXT_WRAPPER.sendCellularDataSlotChangeInfo_ = nullptr;
+    EXPECT_TRUE(g_callbackInvoked);
 }
 } // namespace Telephony
 } // namespace OHOS

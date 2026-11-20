@@ -42,8 +42,6 @@ public:
     void Init();
     bool ReleaseNet(const NetRequest &request);
     bool RequestNet(const NetRequest &request);
-    bool AddUid(const NetRequest &request);
-    bool RemoveUid(const NetRequest &request);
     void ProcessEvent(const AppExecFwk::InnerEvent::Pointer &event) override;
     void OnCallStateChanged(int32_t slotId, int32_t state) override;
     void OnSimCardDefaultDataSubscriptionChanged(int32_t simId) override;
@@ -78,13 +76,13 @@ public:
     void IsNeedDoRecovery(bool needDoRecovery) const;
     void RegisterDataSettingObserver();
     void UnRegisterDataSettingObserver();
-    int32_t GetIntelligenceSwitchState(bool &switchState);
     void HandleUpdateNetInfo(const AppExecFwk::InnerEvent::Pointer &event);
-    void ReleaseCellularDataConnection();
     bool UpdateNetworkInfo();
     bool IsSupportDunApn();
-    void ConnectIfNeed(
-        const AppExecFwk::InnerEvent::Pointer &event, sptr<ApnHolder> apnHolder, const NetRequest &request);
+    void ReportEventToChr(int32_t slotId, const char* scenario, int32_t cause);
+    void HandleRetryLoadSimAccount(const AppExecFwk::InnerEvent::Pointer &event);
+    void StartLoadSimAccountTimer(int32_t times);
+    void StopLoadSimAccountTimer();
 #ifdef BASE_POWER_IMPROVEMENT
     void SubscribeTelePowerEvent();
 #endif
@@ -162,6 +160,7 @@ private:
     void HandleFactoryReset(const AppExecFwk::InnerEvent::Pointer &event);
     void OnCleanAllDataConnectionsDone(const AppExecFwk::InnerEvent::Pointer &event);
     void ResumeDataPermittedTimerOut(const AppExecFwk::InnerEvent::Pointer &event);
+    void HandleResidentNetworkChanged(const AppExecFwk::InnerEvent::Pointer &event);
     void CreateApnItem();
     void UpdatePhysicalConnectionState(bool noActiveConnection);
     bool IsVSimSlotId(int32_t slotId);
@@ -170,10 +169,9 @@ private:
     bool IsCdma();
     void HandleScreenStateChanged(bool isScreenOn) const;
     void HandleEstablishAllApnsIfConnectable(const AppExecFwk::InnerEvent::Pointer &event);
+    void HandleMccChangeDelay(const AppExecFwk::InnerEvent::Pointer &event);
 #ifdef OHOS_BUILD_ENABLE_TELEPHONY_EXT
     bool IsSimRequestNetOnVSimEnabled(int32_t reqType, bool isMmsType) const;
-    void HandleMmsRequestOnVsimEnabled(int32_t reqType, bool isMmsType);
-    void SetDataPermittedForSlotId(const int32_t slotId);
     bool NotifyReqCellularData(bool isCellularDataRequested);
 #endif
     void SetNetRequest(NetRequest &request, const std::unique_ptr<NetRequest> &netRequest);
@@ -198,12 +196,15 @@ private:
     void SetApnActivateEnd(const std::shared_ptr<SetupDataCallResultInfo> &resultInfo);
     void EraseApnActivateList();
     ApnActivateReportInfo GetApnActReportInfo(uint32_t apnId);
+    bool IsBlockSetRilAttachApn();
 
 private:
     sptr<ApnManager> apnManager_;
     std::unique_ptr<DataSwitchSettings> dataSwitchSettings_;
-    sptr<DataConnectionManager> connectionManager_;
+    std::shared_ptr<DataConnectionManager> connectionManager_ = nullptr;
     std::u16string lastIccId_;
+    std::string lastNumeric_;
+    std::string lastMcc_;
     int32_t lastCallState_ = (int32_t)TelCallStatus::CALL_STATUS_IDLE;
     const int32_t slotId_;
     DisConnectionReason disconnectionReason_ = DisConnectionReason::REASON_NORMAL;
@@ -222,8 +223,10 @@ private:
     bool isRilApnAttached_ = false;
     bool isSimAccountLoaded_ = false;
     bool isHandoverOccurred_ = false;
+    bool isMccChanged_ = false;
     std::mutex mtx_;
     std::mutex apnActivateListMutex_;
+    std::mutex initMutex_;
     std::vector<std::string> upLinkThresholds_;
     std::vector<std::string> downLinkThresholds_;
     sptr<CellularDataSettingObserver> settingObserver_;
@@ -306,6 +309,12 @@ private:
             [this](const AppExecFwk::InnerEvent::Pointer &event) { ResumeDataPermittedTimerOut(event); } },
         { CellularDataEventCode::MSG_RETRY_TO_CREATE_APN,
             [this](const AppExecFwk::InnerEvent::Pointer &event) { HandleApnChanged(event); } },
+        { CellularDataEventCode::MSG_RETRY_TO_LOAD_SIM_ACCOUNT,
+            [this](const AppExecFwk::InnerEvent::Pointer &event) { HandleRetryLoadSimAccount(event); } },
+        { RadioEvent::RADIO_RESIDENT_NETWORK_CHANGE,
+            [this](const AppExecFwk::InnerEvent::Pointer &event) { HandleResidentNetworkChanged(event); } },
+        { CellularDataEventCode::MSG_MCC_CHANGE_ACTIVATE_DELAY,
+            [this](const AppExecFwk::InnerEvent::Pointer &event) { HandleMccChangeDelay(event); } },
 #ifdef BASE_POWER_IMPROVEMENT
         { CellularDataEventCode::MSG_TIMEOUT_TO_REPLY_COMMON_EVENT,
             [this](const AppExecFwk::InnerEvent::Pointer &event) { HandleReplyCommonEvent(event); } },

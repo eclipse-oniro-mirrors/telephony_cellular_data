@@ -15,11 +15,164 @@
 
 #include "incall_data_state_machine.h"
 
+#include "cellular_data_constant.h"
 #include "cellular_data_settings_rdb_helper.h"
+#include "cellular_data_utils.h"
 #include "core_manager_inner.h"
+#include "radio_event.h"
+#include "sim_state_type.h"
+
+#include <sstream>
+#include <vector>
 
 namespace OHOS {
 namespace Telephony {
+
+namespace {
+struct BackupCardInfo {
+    uint32_t slotId;
+    uint32_t simLabelIndex;
+    bool isEsim;
+};
+
+void ParseSingleBackupCardInfo(const std::string &cardInfoStr, std::vector<BackupCardInfo> &cardInfos)
+{
+    std::istringstream iss(cardInfoStr);
+    std::string token;
+    BackupCardInfo card = {};
+    int32_t value = 0;
+    if (!std::getline(iss, token, ',')) {
+        return;
+    }
+    if (!CellularDataUtils::ConvertStrToInt(token, value) || value < 0) {
+        return;
+    }
+    card.slotId = static_cast<uint32_t>(value);
+    if (!std::getline(iss, token, ',')) {
+        return;
+    }
+    if (!CellularDataUtils::ConvertStrToInt(token, value) || value < 0) {
+        return;
+    }
+    card.simLabelIndex = static_cast<uint32_t>(value);
+    if (!std::getline(iss, token, ',')) {
+        return;
+    }
+    card.isEsim = (token == "1");
+    cardInfos.push_back(card);
+}
+
+void ParseBackupCardInfos(const std::string &cardString, std::vector<BackupCardInfo> &cardInfos)
+{
+    size_t start = 0;
+    size_t end = cardString.find(';');
+    while (end != std::string::npos) {
+        std::string cardInfoStr = cardString.substr(start, end - start);
+        ParseSingleBackupCardInfo(cardInfoStr, cardInfos);
+        start = end + 1;
+        end = cardString.find(';', start);
+    }
+    if (start < cardString.size()) {
+        std::string cardInfoStr = cardString.substr(start);
+        ParseSingleBackupCardInfo(cardInfoStr, cardInfos);
+    }
+}
+
+bool CheckIfBackupNetwork(int32_t slotId, const std::vector<BackupCardInfo> &cardInfos)
+{
+    SimLabel simLabel;
+    CoreManagerInner::GetInstance().GetSimLabel(slotId, simLabel);
+    for (const auto &cardInfo : cardInfos) {
+        if (static_cast<int32_t>(cardInfo.simLabelIndex) == simLabel.index &&
+            cardInfo.isEsim == (simLabel.simType == SimType::ESIM)) {
+            return true;
+        }
+    }
+    return false;
+}
+}
+
+int32_t IncallDataStateMachine::GetTargetDataSlotId(int32_t defSlotId)
+{
+    // slotId=3 特殊处理（仅当 TSTS 模式启用时）
+    if (slotId_ == CELLDATA_SLOT_ID_3 && CellularDataUtils::IsTstsModeEnabled()) {
+        TELEPHONY_LOGI("Slot%{public}d: TSTS mode enabled, def slotId=%{public}d", slotId_, defSlotId);
+        return defSlotId == CELLDATA_SLOT_ID_1 ? CELLDATA_SLOT_ID_0 : CELLDATA_SLOT_ID_1;
+    }
+    // 其他副卡，保持原有逻辑，激活自己的数据
+    return slotId_;
+}
+
+void IncallDataStateMachine::SetPrimarySlot(int32_t targetSlotId)
+{
+    if (slotId_ == CELLDATA_SLOT_ID_3 && CellularDataUtils::IsTstsModeEnabled()) {
+        TELEPHONY_LOGI("Slot%{public}d: TSTS mode, set primary slot to %{public}d", slotId_, targetSlotId);
+        CoreManagerInner::GetInstance().SetPrimarySlot(targetSlotId, RADIO_SIM_SET_PRIMARY_SLOT, nullptr);
+    }
+}
+
+bool IncallDataStateMachine::CheckBackupNetworkIfAllow(int32_t targetSlotId)
+{
+    std::string backupNetworkResult;
+    Uri backupSimListUri(CELLULAR_DATA_SETTING_BACKUP_SIM_LIST_URI);
+    std::shared_ptr<CellularDataSettingsRdbHelper> settingHelper = CellularDataSettingsRdbHelper::GetInstance();
+    if (settingHelper == nullptr ||
+        settingHelper->GetValue(
+            backupSimListUri, BACKUP_SIM_LIST_COLUMN_ENABLE, backupNetworkResult) != TELEPHONY_SUCCESS) {
+        TELEPHONY_LOGE("Slot%{public}d: backup sim list not configured", slotId_);
+        return true;
+    }
+    std::vector<BackupCardInfo> cardInfos;
+    ParseBackupCardInfos(backupNetworkResult, cardInfos);
+    if (cardInfos.size() < static_cast<size_t>(VALID_MIN_BACKUP_NUM)) {
+        TELEPHONY_LOGE("Slot%{public}d: invalid backup network num", slotId_);
+        return true;
+    }
+    bool result = CheckIfBackupNetwork(targetSlotId, cardInfos);
+    TELEPHONY_LOGI("Slot%{public}d: target slot %{public}d backup network if allow %{public}d",
+        slotId_, targetSlotId, result);
+    return result;
+}
+
+void IncallDataStateMachine::SwitchIncallDataSlot()
+{
+    int32_t defaultSlotId = CoreManagerInner::GetInstance().GetDefaultCellularDataSlotId();
+    // LCOV_EXCL_START
+    int32_t targetSlotId = GetTargetDataSlotId(defaultSlotId);
+    if (defaultSlotId != targetSlotId && !CheckBackupNetworkIfAllow(targetSlotId)) {
+        bool fallBackToSelfSlot = slotId_ == CELLDATA_SLOT_ID_3 && CellularDataUtils::IsTstsModeEnabled() &&
+            CheckBackupNetworkIfAllow(slotId_);
+        if (!fallBackToSelfSlot) {
+            TELEPHONY_LOGI("Slot%{public}d: target slot %{public}d not allowed to switch",
+                slotId_, targetSlotId);
+            return;
+        }
+        // TSTS slot3 itself is a backup card: switch data to slot3 during the call,
+        // and restore the original default data slot after the call
+        targetSlotId = slotId_;
+        TELEPHONY_LOGI("Slot%{public}d: target slot not allowed, fall back to slot %{public}d",
+            slotId_, targetSlotId);
+    }
+    if (defaultSlotId == targetSlotId) {
+        return;
+    }
+    if (targetSlotId == slotId_ && slotId_ == CELLDATA_SLOT_ID_3) {
+        // schedule a delayed self-check in case the call ended event is lost;
+        // the restore reuses the primary/default slot comparison after the call
+        if (stateMachineEventHandler_ != nullptr) {
+            auto checkEvent = AppExecFwk::InnerEvent::Get(
+                CellularDataEventCode::MSG_SM_INCALL_DATA_CALL_STATE_CHECK);
+            stateMachineEventHandler_->SendEvent(checkEvent, INCALL_DATA_FALLBACK_CHECK_TIMEOUT_MS);
+        }
+    }
+    TransitionTo(activatingSecondaryState_);
+    CoreManagerInner::GetInstance().SetDefaultCellularDataSlotId(targetSlotId);
+    if (targetSlotId != slotId_) {
+        SetPrimarySlot(targetSlotId);
+    }
+    // LCOV_EXCL_STOP
+}
+
 void IncallDataStateMachine::UpdateCallState(int32_t state)
 {
     callState_ = state;
@@ -76,14 +229,15 @@ bool IncallDataStateMachine::IsIncallDataSwitchOn()
 
 bool IncallDataStateMachine::IsSecondaryCanActiveData()
 {
-    int32_t dsdsMode = DSDS_MODE_V2;
-    CoreManagerInner::GetInstance().GetDsdsMode(dsdsMode);
+    int32_t dsdsModeValue = DSDS_MODE_V2;
+    CoreManagerInner::GetInstance().GetDsdsMode(dsdsModeValue);
+    int32_t primarySlotId = INVALID_SLOT_ID;
+    CoreManagerInner::GetInstance().GetPrimarySlotId(primarySlotId);
+    int32_t dsdsMode = CellularDataUtils::GetDsdsModeForSlots(primarySlotId, slotId_, dsdsModeValue);
     if (dsdsMode >= DSDS_MODE_V3) {
         TELEPHONY_LOGI("Slot%{public}d: not dsds 2.0", slotId_);
         return false;
     }
-    int32_t primarySlotId = INVALID_SLOT_ID;
-    CoreManagerInner::GetInstance().GetPrimarySlotId(primarySlotId);
     if (primarySlotId == INVALID_SLOT_ID || primarySlotId == slotId_) {
         TELEPHONY_LOGI("Slot%{public}d: not secondary sim card", slotId_);
         return false;
@@ -132,16 +286,20 @@ bool IncallDataStateMachine::CanActiveDataByRadioTech()
     }
 }
 
-void IncallDataStateMachine::Init(int32_t callState)
+void IncallDataStateMachine::Init(int32_t callState, int32_t slotId,
+    std::weak_ptr<TelEventHandler> &&cellularDataHandler, sptr<ApnManager> &apnManager)
 {
-    idleState_ = new (std::nothrow) IdleState(std::weak_ptr<IncallDataStateMachine>(shared_from_this()), "IdleState");
-    secondaryActiveState_ = new (std::nothrow)
-        SecondaryActiveState(std::weak_ptr<IncallDataStateMachine>(shared_from_this()), "SecondaryActiveState");
-    activatingSecondaryState_ = new (std::nothrow)
-        ActivatingSecondaryState(std::weak_ptr<IncallDataStateMachine>(shared_from_this()), "ActivatingSecondaryState");
-    activatedSecondaryState_ = new (std::nothrow)
-        ActivatedSecondaryState(std::weak_ptr<IncallDataStateMachine>(shared_from_this()), "ActivatedSecondaryState");
-    deactivatingSecondaryState_ = new (std::nothrow) DeactivatingSecondaryState(
+    slotId_ = slotId;
+    cellularDataHandler_ = std::move(cellularDataHandler);
+    apnManager_ = apnManager;
+    idleState_ = std::make_shared<IdleState>(std::weak_ptr<IncallDataStateMachine>(shared_from_this()), "IdleState");
+    secondaryActiveState_ = std::make_shared<SecondaryActiveState>(
+        std::weak_ptr<IncallDataStateMachine>(shared_from_this()), "SecondaryActiveState");
+    activatingSecondaryState_ = std::make_shared<ActivatingSecondaryState>(
+        std::weak_ptr<IncallDataStateMachine>(shared_from_this()), "ActivatingSecondaryState");
+    activatedSecondaryState_ = std::make_shared<ActivatedSecondaryState>(
+        std::weak_ptr<IncallDataStateMachine>(shared_from_this()), "ActivatedSecondaryState");
+    deactivatingSecondaryState_ = std::make_shared<DeactivatingSecondaryState>(
         std::weak_ptr<IncallDataStateMachine>(shared_from_this()), "DeactivatingSecondaryState");
     if (idleState_ == nullptr || secondaryActiveState_ == nullptr || activatingSecondaryState_ == nullptr ||
         activatedSecondaryState_ == nullptr || deactivatingSecondaryState_ == nullptr) {
@@ -155,12 +313,12 @@ void IncallDataStateMachine::Init(int32_t callState)
     StateMachine::Start();
 }
 
-void IncallDataStateMachine::SetCurrentState(const sptr<State> &&state)
+void IncallDataStateMachine::SetCurrentState(std::shared_ptr<State> state)
 {
-    currentState_ = std::move(state);
+    currentState_ = state;
 }
 
-sptr<State> IncallDataStateMachine::GetCurrentState() const
+std::shared_ptr<State> IncallDataStateMachine::GetCurrentState() const
 {
     return currentState_;
 }
@@ -194,7 +352,12 @@ void IdleState::StateBegin()
         return;
     }
     isActive_ = true;
-    stateMachine->SetCurrentState(sptr<State>(this));
+    stateMachine->SetCurrentState(shared_from_this());
+    if (stateMachine->stateMachineEventHandler_ != nullptr && stateMachine->stateMachineEventHandler_->HasInnerEvent(
+        CellularDataEventCode::MSG_SM_INCALL_DATA_CALL_STATE_CHECK)) {
+        stateMachine->stateMachineEventHandler_->RemoveEvent(
+            CellularDataEventCode::MSG_SM_INCALL_DATA_CALL_STATE_CHECK);
+    }
     if (stateMachine->GetCallState() == static_cast<int32_t>(TelCallStatus::CALL_STATUS_IDLE) ||
         stateMachine->GetCallState() == static_cast<int32_t>(TelCallStatus::CALL_STATUS_DISCONNECTED)) {
         std::shared_ptr<TelEventHandler> eventHandler = stateMachine->cellularDataHandler_.lock();
@@ -238,11 +401,7 @@ bool IdleState::ProcessCallStarted(const AppExecFwk::InnerEvent::Pointer &event)
         return NOT_PROCESSED;
     }
     if (stateMachine->IsIncallDataSwitchOn() && stateMachine->IsSecondaryCanActiveData()) {
-        int32_t defaultSlotId = CoreManagerInner::GetInstance().GetDefaultCellularDataSlotId();
-        if (defaultSlotId != stateMachine->GetSlotId()) {
-            stateMachine->TransitionTo(stateMachine->activatingSecondaryState_);
-            CoreManagerInner::GetInstance().SetDefaultCellularDataSlotId(stateMachine->GetSlotId());
-        }
+        stateMachine->SwitchIncallDataSlot();
     }
     return PROCESSED;
 }
@@ -279,11 +438,7 @@ bool IdleState::ProcessSettingsOn(const AppExecFwk::InnerEvent::Pointer &event)
         return NOT_PROCESSED;
     }
     if (stateMachine->IsIncallDataSwitchOn() && stateMachine->IsSecondaryCanActiveData()) {
-        int32_t defaultSlotId = CoreManagerInner::GetInstance().GetDefaultCellularDataSlotId();
-        if (defaultSlotId != stateMachine->GetSlotId()) {
-            stateMachine->TransitionTo(stateMachine->activatingSecondaryState_);
-            CoreManagerInner::GetInstance().SetDefaultCellularDataSlotId(stateMachine->GetSlotId());
-        }
+        stateMachine->SwitchIncallDataSlot();
     }
     return PROCESSED;
 }
@@ -297,11 +452,7 @@ bool IdleState::ProcessDsdsChanged(const AppExecFwk::InnerEvent::Pointer &event)
         return NOT_PROCESSED;
     }
     if (stateMachine->IsIncallDataSwitchOn() && stateMachine->IsSecondaryCanActiveData()) {
-        int32_t defaultSlotId = CoreManagerInner::GetInstance().GetDefaultCellularDataSlotId();
-        if (defaultSlotId != stateMachine->GetSlotId()) {
-            stateMachine->TransitionTo(stateMachine->activatingSecondaryState_);
-            CoreManagerInner::GetInstance().SetDefaultCellularDataSlotId(stateMachine->GetSlotId());
-        }
+        stateMachine->SwitchIncallDataSlot();
     }
     return PROCESSED;
 }
@@ -389,6 +540,43 @@ bool SecondaryActiveState::ProcessSettingsOff(const AppExecFwk::InnerEvent::Poin
 bool SecondaryActiveState::ProcessDsdsChanged(const AppExecFwk::InnerEvent::Pointer &event)
 {
     TELEPHONY_LOGI("SecondaryActiveState::MSG_SM_INCALL_DATA_DSDS_CHANGED");
+    std::shared_ptr<IncallDataStateMachine> stateMachine = stateMachine_.lock();
+    if (stateMachine == nullptr) {
+        TELEPHONY_LOGE("stateMachine is null");
+        return NOT_PROCESSED;
+    }
+    if (stateMachine->GetCallState() == static_cast<int32_t>(TelCallStatus::CALL_STATUS_IDLE) ||
+        stateMachine->GetCallState() == static_cast<int32_t>(TelCallStatus::CALL_STATUS_DISCONNECTED)) {
+        // call already ended but the restore is not performed, e.g. the call ended event was lost;
+        // the deactivating state re-runs the primary/default slot comparison to restore
+        TELEPHONY_LOGI("Slot%{public}d: re-run restore on dsds changed", stateMachine->GetSlotId());
+        stateMachine->TransitionTo(stateMachine->deactivatingSecondaryState_);
+    }
+    return PROCESSED;
+}
+
+bool SecondaryActiveState::ProcessCallStateCheck(const AppExecFwk::InnerEvent::Pointer &event)
+{
+    TELEPHONY_LOGI("SecondaryActiveState::MSG_SM_INCALL_DATA_CALL_STATE_CHECK");
+    std::shared_ptr<IncallDataStateMachine> stateMachine = stateMachine_.lock();
+    if (stateMachine == nullptr) {
+        TELEPHONY_LOGE("stateMachine is null");
+        return NOT_PROCESSED;
+    }
+    if (stateMachine->GetCallState() == static_cast<int32_t>(TelCallStatus::CALL_STATUS_IDLE) ||
+        stateMachine->GetCallState() == static_cast<int32_t>(TelCallStatus::CALL_STATUS_DISCONNECTED)) {
+        // call already ended but the restore is not performed, restore by the
+        // primary/default slot comparison in the deactivating state
+        TELEPHONY_LOGI("Slot%{public}d: re-run restore on call state check", stateMachine->GetSlotId());
+        stateMachine->TransitionTo(stateMachine->deactivatingSecondaryState_);
+        return PROCESSED;
+    }
+    // still in call, renew the delayed self-check
+    if (stateMachine->stateMachineEventHandler_ != nullptr) {
+        auto checkEvent = AppExecFwk::InnerEvent::Get(
+            CellularDataEventCode::MSG_SM_INCALL_DATA_CALL_STATE_CHECK);
+        stateMachine->stateMachineEventHandler_->SendEvent(checkEvent, INCALL_DATA_FALLBACK_CHECK_TIMEOUT_MS);
+    }
     return PROCESSED;
 }
 
@@ -401,7 +589,7 @@ void ActivatingSecondaryState::StateBegin()
         return;
     }
     isActive_ = true;
-    stateMachine->SetCurrentState(sptr<State>(this));
+    stateMachine->SetCurrentState(shared_from_this());
 }
 
 void ActivatingSecondaryState::StateEnd()
@@ -438,7 +626,7 @@ void ActivatedSecondaryState::StateBegin()
         return;
     }
     isActive_ = true;
-    stateMachine->SetCurrentState(sptr<State>(this));
+    stateMachine->SetCurrentState(shared_from_this());
 }
 
 void ActivatedSecondaryState::StateEnd()
@@ -461,12 +649,13 @@ void DeactivatingSecondaryState::StateBegin()
         return;
     }
     isActive_ = true;
-    stateMachine->SetCurrentState(sptr<State>(this));
+    stateMachine->SetCurrentState(shared_from_this());
     int32_t defaultSlotId = CoreManagerInner::GetInstance().GetDefaultCellularDataSlotId();
     int32_t primarySlotId = INVALID_SLOT_ID;
     CoreManagerInner::GetInstance().GetPrimarySlotId(primarySlotId);
     if (defaultSlotId != primarySlotId) {
         CoreManagerInner::GetInstance().SetDefaultCellularDataSlotId(primarySlotId);
+        stateMachine->SetPrimarySlot(primarySlotId);
     } else {
         stateMachine->TransitionTo(stateMachine->idleState_);
     }

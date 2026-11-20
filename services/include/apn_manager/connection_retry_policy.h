@@ -50,7 +50,7 @@ private:
     static inline bool isPropOn_ = false;
     std::vector<sptr<ApnItem>> matchedApns_;
     static inline int32_t defaultSetupFailDelay_ = DEFAULT_DELAY_FOR_SETUP_FAIL;
-    static inline int32_t defaultModemDendDelay_ = DEFAULT_DELAY_FOR_MODEM_DEND;
+    static inline std::atomic<int32_t> defaultModemDendDelay_ = DEFAULT_DELAY_FOR_MODEM_DEND;
     mutable int32_t tryCount_ = 0;
     int32_t maxCount_ = 5;
     mutable int32_t currentApnIndex_ = 0;

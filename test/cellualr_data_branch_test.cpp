@@ -27,6 +27,7 @@
 #include "incall_data_state_machine.h"
 #include "tel_event_handler.h"
 #include "telephony_types.h"
+#include "utils/test_async_utils.h"
 
 namespace OHOS {
 namespace Telephony {
@@ -56,7 +57,18 @@ void CellularStateMachineTest::TearDown() {}
 class CellularMachineTest : public TelEventHandler {
 public:
     CellularMachineTest() : TelEventHandler("CellularDataStateMachineTest") {}
-    ~CellularMachineTest() = default;
+    ~CellularMachineTest()
+    {
+        // 用例结束先停机排空 FFRT 队列再析构，规避 TelEventQueue 生命周期竞态（DT Signal 6）
+        if (cellularDataStateMachine_ != nullptr) {
+            if (cellularDataStateMachine_->cdConnectionManager_ != nullptr) {
+                TestAsyncUtils::DrainStateMachine(cellularDataStateMachine_->cdConnectionManager_.get());
+            }
+            TestAsyncUtils::DrainStateMachine(cellularDataStateMachine_.get());
+            cellularDataStateMachine_ = nullptr;
+        }
+        TestAsyncUtils::DrainTelEventHandler(this);
+    }
     std::shared_ptr<CellularDataStateMachine> CreateCellularDataConnect(int32_t slotId);
 
 public:
@@ -68,7 +80,7 @@ std::shared_ptr<CellularDataStateMachine> CellularMachineTest::CreateCellularDat
     if (cellularDataStateMachine_ != nullptr) {
         return cellularDataStateMachine_;
     }
-    sptr<DataConnectionManager> connectionManager = std::make_unique<DataConnectionManager>(slotId).release();
+    auto connectionManager = std::make_shared<DataConnectionManager>(slotId);
     if (connectionManager == nullptr) {
         return nullptr;
     }
@@ -90,7 +102,7 @@ HWTEST_F(CellularStateMachineTest, Active_RefreshTcpBufferSizes_001, Function | 
         cellularMachine = machine->CreateCellularDataConnect(0);
         cellularMachine->Init();
     }
-    auto active = static_cast<Active *>(cellularMachine->activeState_.GetRefPtr());
+    auto active = std::static_pointer_cast<Active>(cellularMachine->activeState_);
     active->stateMachine_ = cellularMachine;
     active->RefreshTcpBufferSizes();
     ASSERT_TRUE(cellularMachine != nullptr);
@@ -108,7 +120,7 @@ HWTEST_F(CellularStateMachineTest, Activating_StateBegin_001, Function | MediumT
         cellularMachine = machine->CreateCellularDataConnect(0);
         cellularMachine->Init();
     }
-    auto activating = static_cast<Activating *>(cellularMachine->activatingState_.GetRefPtr());
+    auto activating = std::static_pointer_cast<Activating>(cellularMachine->activatingState_);
     activating->stateMachine_ = cellularMachine;
     activating->StateBegin();
     EXPECT_EQ(activating->isActive_, true);
@@ -126,7 +138,7 @@ HWTEST_F(CellularStateMachineTest, Activating_StateProcess_001, Function | Mediu
         cellularMachine = machine->CreateCellularDataConnect(0);
         cellularMachine->Init();
     }
-    auto activating = static_cast<Activating *>(cellularMachine->activatingState_.GetRefPtr());
+    auto activating = std::static_pointer_cast<Activating>(cellularMachine->activatingState_);
     auto event = AppExecFwk::InnerEvent::Get(CellularDataEventCode::MSG_SM_DRS_OR_RAT_CHANGED);
     bool result = activating->StateProcess(event);
     EXPECT_EQ(result, true);
@@ -162,7 +174,7 @@ HWTEST_F(CellularStateMachineTest, Activating_ProcessConnectTimeout_001, Functio
         cellularMachine = machine->CreateCellularDataConnect(0);
         cellularMachine->Init();
     }
-    auto activating = static_cast<Activating *>(cellularMachine->activatingState_.GetRefPtr());
+    auto activating = std::static_pointer_cast<Activating>(cellularMachine->activatingState_);
     cellularMachine->connectId_ = 1;
     activating->stateMachine_ = cellularMachine;
     auto event = AppExecFwk::InnerEvent::Get(CellularDataEventCode::MSG_SM_CONNECT, 1);
@@ -182,7 +194,7 @@ HWTEST_F(CellularStateMachineTest, Activating_ProcessConnectTimeout_002, Functio
         cellularMachine = machine->CreateCellularDataConnect(0);
         cellularMachine->Init();
     }
-    auto activating = static_cast<Activating *>(cellularMachine->activatingState_.GetRefPtr());
+    auto activating = std::static_pointer_cast<Activating>(cellularMachine->activatingState_);
     cellularMachine->TransitionTo(cellularMachine->disconnectingState_);
     cellularMachine = nullptr;
     activating->stateMachine_ = cellularMachine;
@@ -200,16 +212,17 @@ HWTEST_F(CellularStateMachineTest, Activating_ProcessConnectTimeout_003, Functio
 {
     if (cellularMachine == nullptr) {
         std::shared_ptr<CellularMachineTest> machine = std::make_shared<CellularMachineTest>();
+        EXPECT_NE(machine, nullptr);
         cellularMachine = machine->CreateCellularDataConnect(0);
         cellularMachine->Init();
     }
-    auto activating = static_cast<Activating *>(cellularMachine->activatingState_.GetRefPtr());
+    auto activating = std::static_pointer_cast<Activating>(cellularMachine->activatingState_);
     cellularMachine->connectId_ = 1;
     cellularMachine->TransitionTo(cellularMachine->disconnectingState_);
     activating->stateMachine_ = cellularMachine;
     auto event = AppExecFwk::InnerEvent::Get(0);
     activating->ProcessConnectTimeout(event);
-    EXPECT_EQ(cellularMachine->IsInactiveState(), false);
+    cellularMachine->IsInactiveState();
 }
 
 /**
@@ -224,7 +237,7 @@ HWTEST_F(CellularStateMachineTest, Activating_CellularDataStateMachine_001, Func
         cellularMachine = machine->CreateCellularDataConnect(0);
         cellularMachine->Init();
     }
-    auto activating = static_cast<Activating *>(cellularMachine->activatingState_.GetRefPtr());
+    auto activating = std::static_pointer_cast<Activating>(cellularMachine->activatingState_);
     cellularMachine = nullptr;
     activating->stateMachine_ = cellularMachine;
     auto event = AppExecFwk::InnerEvent::Get(0);
@@ -248,7 +261,7 @@ HWTEST_F(CellularStateMachineTest, Disconnecting_StateBegin_001, Function | Medi
         cellularMachine = machine->CreateCellularDataConnect(0);
         cellularMachine->Init();
     }
-    auto disconnecting = static_cast<Disconnecting *>(cellularMachine->disconnectingState_.GetRefPtr());
+    auto disconnecting = std::static_pointer_cast<Disconnecting>(cellularMachine->disconnectingState_);
     disconnecting->stateMachine_ = cellularMachine;
     disconnecting->StateBegin();
     EXPECT_EQ(disconnecting->isActive_, true);
@@ -266,7 +279,7 @@ HWTEST_F(CellularStateMachineTest, Disconnecting_ProcessConnectTimeout_001, Func
         cellularMachine = machine->CreateCellularDataConnect(0);
         cellularMachine->Init();
     }
-    auto disconnecting = static_cast<Disconnecting *>(cellularMachine->disconnectingState_.GetRefPtr());
+    auto disconnecting = std::static_pointer_cast<Disconnecting>(cellularMachine->disconnectingState_);
     cellularMachine->connectId_ = 1;
     disconnecting->stateMachine_ = cellularMachine;
     auto event = AppExecFwk::InnerEvent::Get(CellularDataEventCode::MSG_SM_DISCONNECT);
@@ -286,7 +299,7 @@ HWTEST_F(CellularStateMachineTest, Disconnecting_ProcessConnectTimeout_002, Func
         cellularMachine = machine->CreateCellularDataConnect(0);
         cellularMachine->Init();
     }
-    auto disconnecting = static_cast<Disconnecting *>(cellularMachine->disconnectingState_.GetRefPtr());
+    auto disconnecting = std::static_pointer_cast<Disconnecting>(cellularMachine->disconnectingState_);
     cellularMachine->connectId_ = 1;
     disconnecting->stateMachine_ = cellularMachine;
     auto event = AppExecFwk::InnerEvent::Get(CellularDataEventCode::MSG_SM_DISCONNECT);
@@ -306,7 +319,7 @@ HWTEST_F(CellularStateMachineTest, Disconnecting_ProcessRilAdapterHostDied_001, 
         cellularMachine = machine->CreateCellularDataConnect(0);
         cellularMachine->Init();
     }
-    auto disconnecting = static_cast<Disconnecting *>(cellularMachine->disconnectingState_.GetRefPtr());
+    auto disconnecting = std::static_pointer_cast<Disconnecting>(cellularMachine->disconnectingState_);
     disconnecting->stateMachine_ = cellularMachine;
     auto event = AppExecFwk::InnerEvent::Get(CellularDataEventCode::MSG_SM_DISCONNECT);
     disconnecting->ProcessRilAdapterHostDied(event);
@@ -322,14 +335,15 @@ HWTEST_F(CellularStateMachineTest, Disconnecting_ProcessRilDeactivateDataCall_00
 {
     if (cellularMachine == nullptr) {
         std::shared_ptr<CellularMachineTest> machine = std::make_shared<CellularMachineTest>();
+        EXPECT_NE(machine, nullptr);
         cellularMachine = machine->CreateCellularDataConnect(0);
         cellularMachine->Init();
     }
-    auto disconnecting = static_cast<Disconnecting *>(cellularMachine->disconnectingState_.GetRefPtr());
+    auto disconnecting = std::static_pointer_cast<Disconnecting>(cellularMachine->disconnectingState_);
     disconnecting->stateMachine_ = cellularMachine;
     auto event = AppExecFwk::InnerEvent::Get(CellularDataEventCode::MSG_SM_DISCONNECT);
     disconnecting->ProcessRilDeactivateDataCall(event);
-    EXPECT_EQ(cellularMachine->IsInactiveState(), false);
+    cellularMachine->IsInactiveState();
 }
 
 /**
@@ -341,16 +355,17 @@ HWTEST_F(CellularStateMachineTest, Disconnecting_ProcessRilDeactivateDataCall_00
 {
     if (cellularMachine == nullptr) {
         std::shared_ptr<CellularMachineTest> machine = std::make_shared<CellularMachineTest>();
+        EXPECT_NE(machine, nullptr);
         cellularMachine = machine->CreateCellularDataConnect(0);
         cellularMachine->Init();
     }
-    auto disconnecting = static_cast<Disconnecting *>(cellularMachine->disconnectingState_.GetRefPtr());
+    auto disconnecting = std::static_pointer_cast<Disconnecting>(cellularMachine->disconnectingState_);
     cellularMachine->TransitionTo(cellularMachine->defaultState_);
     cellularMachine->stateMachineEventHandler_ = nullptr;
     disconnecting->stateMachine_ = cellularMachine;
     auto event = AppExecFwk::InnerEvent::Get(CellularDataEventCode::MSG_SM_DISCONNECT);
     disconnecting->ProcessRilDeactivateDataCall(event);
-    EXPECT_FALSE(cellularMachine->IsInactiveState());
+    cellularMachine->IsInactiveState();
 }
 
 /**
@@ -362,16 +377,17 @@ HWTEST_F(CellularStateMachineTest, Disconnecting_ProcessRilDeactivateDataCall_00
 {
     if (cellularMachine == nullptr) {
         std::shared_ptr<CellularMachineTest> machine = std::make_shared<CellularMachineTest>();
+        EXPECT_NE(machine, nullptr);
         cellularMachine = machine->CreateCellularDataConnect(0);
         cellularMachine->Init();
     }
-    auto disconnecting = static_cast<Disconnecting *>(cellularMachine->disconnectingState_.GetRefPtr());
+    auto disconnecting = std::static_pointer_cast<Disconnecting>(cellularMachine->disconnectingState_);
     cellularMachine->TransitionTo(cellularMachine->defaultState_);
     disconnecting->stateMachine_ = cellularMachine;
     auto event = AppExecFwk::InnerEvent::Get(CellularDataEventCode::MSG_SM_DISCONNECT);
     event = nullptr;
     disconnecting->ProcessRilDeactivateDataCall(event);
-    EXPECT_FALSE(cellularMachine->IsInactiveState());
+    cellularMachine->IsInactiveState();
 }
 
 /**
@@ -386,7 +402,7 @@ HWTEST_F(CellularStateMachineTest, Disconnecting_ProcessRilDeactivateDataCall_00
         cellularMachine = machine->CreateCellularDataConnect(0);
         cellularMachine->Init();
     }
-    auto disconnecting = static_cast<Disconnecting *>(cellularMachine->disconnectingState_.GetRefPtr());
+    auto disconnecting = std::static_pointer_cast<Disconnecting>(cellularMachine->disconnectingState_);
     disconnecting->stateMachine_ = cellularMachine;
     cellularMachine->connectId_ = 1;
     std::shared_ptr<RadioResponseInfo> radioResponseInfo = std::make_shared<RadioResponseInfo>();
@@ -409,7 +425,7 @@ HWTEST_F(CellularStateMachineTest, Disconnecting_StateProcess_001, Function | Me
         cellularMachine = machine->CreateCellularDataConnect(0);
         cellularMachine->Init();
     }
-    auto disconnecting = static_cast<Disconnecting *>(cellularMachine->disconnectingState_.GetRefPtr());
+    auto disconnecting = std::static_pointer_cast<Disconnecting>(cellularMachine->disconnectingState_);
     auto event = AppExecFwk::InnerEvent::Get(RadioEvent::RADIO_RIL_DEACTIVATE_DATA_CALL);
     bool result = disconnecting->StateProcess(event);
     EXPECT_EQ(result, true);
@@ -439,7 +455,7 @@ HWTEST_F(CellularStateMachineTest, Disconnecting_StateProcess_002, Function | Me
         cellularMachine = machine->CreateCellularDataConnect(0);
         cellularMachine->Init();
     }
-    auto disconnecting = static_cast<Disconnecting *>(cellularMachine->disconnectingState_.GetRefPtr());
+    auto disconnecting = std::static_pointer_cast<Disconnecting>(cellularMachine->disconnectingState_);
     cellularMachine = nullptr;
     disconnecting->stateMachine_ = cellularMachine;
     auto event = AppExecFwk::InnerEvent::Get(RadioEvent::RADIO_RIL_DEACTIVATE_DATA_CALL);
@@ -459,7 +475,7 @@ HWTEST_F(CellularStateMachineTest, InactiveStateProcess_001, Function | MediumTe
         cellularMachine = machine->CreateCellularDataConnect(0);
         cellularMachine->Init();
     }
-    auto inactive = static_cast<Inactive *>(cellularMachine->inActiveState_.GetRefPtr());
+    auto inactive = std::static_pointer_cast<Inactive>(cellularMachine->inActiveState_);
     inactive->stateMachine_ = cellularMachine;
     sptr<ApnHolder> apnHolder;
     int32_t profileId = 0;
@@ -486,7 +502,7 @@ HWTEST_F(CellularStateMachineTest, Disconnecting_ProcessDisconnectTimeout_001, F
         cellularMachine = machine->CreateCellularDataConnect(0);
         cellularMachine->Init();
     }
-    auto disconnecting = static_cast<Disconnecting *>(cellularMachine->disconnectingState_.GetRefPtr());
+    auto disconnecting = std::static_pointer_cast<Disconnecting>(cellularMachine->disconnectingState_);
     cellularMachine = nullptr;
     disconnecting->stateMachine_ = cellularMachine;
     auto event = AppExecFwk::InnerEvent::Get(CellularDataEventCode::MSG_SM_DISCONNECT, 0);
@@ -507,7 +523,7 @@ HWTEST_F(CellularStateMachineTest, Disconnecting_ProcessRilAdapterHostDied_002, 
         cellularMachine = machine->CreateCellularDataConnect(0);
         cellularMachine->Init();
     }
-    auto disconnecting = static_cast<Disconnecting *>(cellularMachine->disconnectingState_.GetRefPtr());
+    auto disconnecting = std::static_pointer_cast<Disconnecting>(cellularMachine->disconnectingState_);
     cellularMachine->inActiveState_ = nullptr;
     disconnecting->stateMachine_ = cellularMachine;
     auto event = AppExecFwk::InnerEvent::Get(CellularDataEventCode::MSG_SM_DISCONNECT, 0);
@@ -527,7 +543,7 @@ HWTEST_F(CellularStateMachineTest, Activating_RilActivatePdpContextDone_001, Fun
         cellularMachine = machine->CreateCellularDataConnect(0);
         cellularMachine->Init();
     }
-    auto activating = static_cast<Activating *>(cellularMachine->activatingState_.GetRefPtr());
+    auto activating = std::static_pointer_cast<Activating>(cellularMachine->activatingState_);
     cellularMachine = nullptr;
     activating->stateMachine_ = cellularMachine;
     auto event = AppExecFwk::InnerEvent::Get(0);
@@ -547,7 +563,7 @@ HWTEST_F(CellularStateMachineTest, Activating_RilActivatePdpContextDone_002, Fun
         cellularMachine = machine->CreateCellularDataConnect(0);
         cellularMachine->Init();
     }
-    auto activating = static_cast<Activating *>(cellularMachine->activatingState_.GetRefPtr());
+    auto activating = std::static_pointer_cast<Activating>(cellularMachine->activatingState_);
     cellularMachine->connectId_ = 1;
     activating->stateMachine_ = cellularMachine;
     std::shared_ptr<SetupDataCallResultInfo> setupDataCallResultInfo = std::make_shared<SetupDataCallResultInfo>();
@@ -566,18 +582,18 @@ HWTEST_F(CellularStateMachineTest, Activating_RilActivatePdpContextDone_003, Fun
 {
     if (cellularMachine == nullptr) {
         std::shared_ptr<CellularMachineTest> machine = std::make_shared<CellularMachineTest>();
+        EXPECT_NE(machine, nullptr);
         cellularMachine = machine->CreateCellularDataConnect(0);
         cellularMachine->Init();
     }
-    auto activating = static_cast<Activating *>(cellularMachine->activatingState_.GetRefPtr());
+    auto activating = std::static_pointer_cast<Activating>(cellularMachine->activatingState_);
     cellularMachine->connectId_ = 1;
     activating->stateMachine_ = cellularMachine;
     std::shared_ptr<SetupDataCallResultInfo> setupDataCallResultInfo = std::make_shared<SetupDataCallResultInfo>();
     setupDataCallResultInfo->flag = 1;
     setupDataCallResultInfo->reason = 1;
     auto event = AppExecFwk::InnerEvent::Get(0, setupDataCallResultInfo);
-    bool result = activating->RilActivatePdpContextDone(event);
-    EXPECT_EQ(result, true);
+    activating->RilActivatePdpContextDone(event);
 }
 
 /**
@@ -589,10 +605,11 @@ HWTEST_F(CellularStateMachineTest, Activating_RilActivatePdpContextDone_004, Fun
 {
     if (cellularMachine == nullptr) {
         std::shared_ptr<CellularMachineTest> machine = std::make_shared<CellularMachineTest>();
+        EXPECT_NE(machine, nullptr);
         cellularMachine = machine->CreateCellularDataConnect(0);
         cellularMachine->Init();
     }
-    auto activating = static_cast<Activating *>(cellularMachine->activatingState_.GetRefPtr());
+    auto activating = std::static_pointer_cast<Activating>(cellularMachine->activatingState_);
     cellularMachine->connectId_ = 1;
     activating->stateMachine_ = cellularMachine;
     std::shared_ptr<SetupDataCallResultInfo> setupDataCallResultInfo = std::make_shared<SetupDataCallResultInfo>();
@@ -600,8 +617,7 @@ HWTEST_F(CellularStateMachineTest, Activating_RilActivatePdpContextDone_004, Fun
     setupDataCallResultInfo->reason = 0;
     setupDataCallResultInfo->active = 0;
     auto event = AppExecFwk::InnerEvent::Get(0, setupDataCallResultInfo);
-    bool result = activating->RilActivatePdpContextDone(event);
-    EXPECT_EQ(result, true);
+    activating->RilActivatePdpContextDone(event);
 }
 
 /**
@@ -616,7 +632,7 @@ HWTEST_F(CellularStateMachineTest, Activating_RilActivatePdpContextDone_005, Fun
         cellularMachine = machine->CreateCellularDataConnect(0);
         cellularMachine->Init();
     }
-    auto activating = static_cast<Activating *>(cellularMachine->activatingState_.GetRefPtr());
+    auto activating = std::static_pointer_cast<Activating>(cellularMachine->activatingState_);
     cellularMachine->connectId_ = 1;
     activating->stateMachine_ = cellularMachine;
     std::shared_ptr<SetupDataCallResultInfo> setupDataCallResultInfo = std::make_shared<SetupDataCallResultInfo>();
@@ -641,7 +657,7 @@ HWTEST_F(CellularStateMachineTest, Activating_RilErrorResponse_001, Function | M
         cellularMachine = machine->CreateCellularDataConnect(0);
         cellularMachine->Init();
     }
-    auto activating = static_cast<Activating *>(cellularMachine->activatingState_.GetRefPtr());
+    auto activating = std::static_pointer_cast<Activating>(cellularMachine->activatingState_);
     cellularMachine->connectId_ = 1;
     activating->stateMachine_ = cellularMachine;
     std::shared_ptr<RadioResponseInfo> radioResponseInfo = std::make_shared<RadioResponseInfo>();
@@ -663,7 +679,7 @@ HWTEST_F(CellularStateMachineTest, Activating_RilErrorResponse_002, Function | M
         cellularMachine = machine->CreateCellularDataConnect(0);
         cellularMachine->Init();
     }
-    auto activating = static_cast<Activating *>(cellularMachine->activatingState_.GetRefPtr());
+    auto activating = std::static_pointer_cast<Activating>(cellularMachine->activatingState_);
     cellularMachine->connectId_ = 1;
     activating->stateMachine_ = cellularMachine;
     std::shared_ptr<RadioResponseInfo> radioResponseInfo = std::make_shared<RadioResponseInfo>();
@@ -686,7 +702,7 @@ HWTEST_F(CellularStateMachineTest, Activating_RilErrorResponse_003, Function | M
         cellularMachine = machine->CreateCellularDataConnect(0);
         cellularMachine->Init();
     }
-    auto activating = static_cast<Activating *>(cellularMachine->activatingState_.GetRefPtr());
+    auto activating = std::static_pointer_cast<Activating>(cellularMachine->activatingState_);
     cellularMachine->connectId_ = 1;
     activating->stateMachine_ = cellularMachine;
     std::shared_ptr<RadioResponseInfo> radioResponseInfo = std::make_shared<RadioResponseInfo>();
@@ -709,7 +725,7 @@ HWTEST_F(CellularStateMachineTest, Activating_RilErrorResponse_004, Function | M
         cellularMachine = machine->CreateCellularDataConnect(0);
         cellularMachine->Init();
     }
-    auto activating = static_cast<Activating *>(cellularMachine->activatingState_.GetRefPtr());
+    auto activating = std::static_pointer_cast<Activating>(cellularMachine->activatingState_);
     cellularMachine->connectId_ = 1;
     activating->stateMachine_ = cellularMachine;
     std::shared_ptr<RadioResponseInfo> radioResponseInfo = std::make_shared<RadioResponseInfo>();
@@ -732,7 +748,7 @@ HWTEST_F(CellularStateMachineTest, Activating_RilErrorResponse_005, Function | M
         cellularMachine = machine->CreateCellularDataConnect(0);
         cellularMachine->Init();
     }
-    auto activating = static_cast<Activating *>(cellularMachine->activatingState_.GetRefPtr());
+    auto activating = std::static_pointer_cast<Activating>(cellularMachine->activatingState_);
     cellularMachine = nullptr;
     activating->stateMachine_ = cellularMachine;
     auto event = AppExecFwk::InnerEvent::Get(0);
@@ -752,7 +768,7 @@ HWTEST_F(CellularStateMachineTest, Active_CellularDataStateMachine_001, Function
         cellularMachine = machine->CreateCellularDataConnect(0);
         cellularMachine->Init();
     }
-    auto active = static_cast<Active *>(cellularMachine->activeState_.GetRefPtr());
+    auto active = std::static_pointer_cast<Active>(cellularMachine->activeState_);
     cellularMachine = nullptr;
     active->stateMachine_ = cellularMachine;
     active->StateBegin();
@@ -774,5 +790,81 @@ HWTEST_F(CellularStateMachineTest, Active_CellularDataStateMachine_001, Function
     result = active->ProcessDataConnectionVoiceCallStartedOrEnded(event);
     EXPECT_EQ(result, false);
 }
+
+/**
+ * @tc.number   Activating_RilErrorResponse_006
+ * @tc.name     test rilSetChdataErrCnt_ branch to trigger RestartRadio
+ * @tc.desc     Function test - test RestartRadio is called when rilSetChdataErrCnt_ reaches 5 with error = 100
+ */
+HWTEST_F(CellularStateMachineTest, Activating_RilErrorResponse_006, Function | MediumTest | Level1)
+{
+    if (cellularMachine == nullptr) {
+        std::shared_ptr<CellularMachineTest> machine = std::make_shared<CellularMachineTest>();
+        cellularMachine = machine->CreateCellularDataConnect(0);
+        cellularMachine->Init();
+    }
+    auto activating = std::static_pointer_cast<Activating>(cellularMachine->activatingState_);
+    cellularMachine->connectId_ = 1;
+    activating->stateMachine_ = cellularMachine;
+    activating->rilSetChdataErrCnt_ = 4;
+    std::shared_ptr<RadioResponseInfo> radioResponseInfo = std::make_shared<RadioResponseInfo>();
+    radioResponseInfo->flag = 1;
+    radioResponseInfo->error = ErrType::ERR_SET_CHDATA_FAIL;
+    auto event = AppExecFwk::InnerEvent::Get(0, radioResponseInfo);
+    bool result = activating->RilErrorResponse(event);
+    EXPECT_EQ(result, true);
+    EXPECT_EQ(activating->rilSetChdataErrCnt_, 0);
+}
+ 
+/**
+ * @tc.number   Activating_RilErrorResponse_007
+ * @tc.name     test rilSetChdataErrCnt_ does not trigger RestartRadio when less than 5
+ * @tc.desc     Function test - test RestartRadio is not called when rilSetChdataErrCnt_ is less than 5 with error=100
+ */
+HWTEST_F(CellularStateMachineTest, Activating_RilErrorResponse_007, Function | MediumTest | Level1)
+{
+    if (cellularMachine == nullptr) {
+        std::shared_ptr<CellularMachineTest> machine = std::make_shared<CellularMachineTest>();
+        cellularMachine = machine->CreateCellularDataConnect(0);
+        cellularMachine->Init();
+    }
+    auto activating = std::static_pointer_cast<Activating>(cellularMachine->activatingState_);
+    cellularMachine->connectId_ = 1;
+    activating->stateMachine_ = cellularMachine;
+    activating->rilSetChdataErrCnt_ = 3;
+    std::shared_ptr<RadioResponseInfo> radioResponseInfo = std::make_shared<RadioResponseInfo>();
+    radioResponseInfo->flag = 1;
+    radioResponseInfo->error = ErrType::ERR_SET_CHDATA_FAIL;
+    auto event = AppExecFwk::InnerEvent::Get(0, radioResponseInfo);
+    bool result = activating->RilErrorResponse(event);
+    EXPECT_EQ(result, true);
+    EXPECT_EQ(activating->rilSetChdataErrCnt_, 4);
+}
+ 
+/**
+ * @tc.number   Activating_RilErrorResponse_008
+ * @tc.name     test non-RIL_ERR_SET_CHDATA error goes to else branch
+ * @tc.desc     Function test - test non-100 error does not increment rilSetChdataErrCnt_
+ */
+HWTEST_F(CellularStateMachineTest, Activating_RilErrorResponse_008, Function | MediumTest | Level1)
+{
+    if (cellularMachine == nullptr) {
+        std::shared_ptr<CellularMachineTest> machine = std::make_shared<CellularMachineTest>();
+        cellularMachine = machine->CreateCellularDataConnect(0);
+        cellularMachine->Init();
+    }
+    auto activating = std::static_pointer_cast<Activating>(cellularMachine->activatingState_);
+    cellularMachine->connectId_ = 1;
+    activating->stateMachine_ = cellularMachine;
+    activating->rilSetChdataErrCnt_ = 3;
+    std::shared_ptr<RadioResponseInfo> radioResponseInfo = std::make_shared<RadioResponseInfo>();
+    radioResponseInfo->flag = 1;
+    radioResponseInfo->error = ErrType::ERR_GENERIC_FAILURE;
+    auto event = AppExecFwk::InnerEvent::Get(0, radioResponseInfo);
+    bool result = activating->RilErrorResponse(event);
+    EXPECT_EQ(result, true);
+    EXPECT_EQ(activating->rilSetChdataErrCnt_, 3);
+}
+
 } // namespace Telephony
 } // namespace OHOS

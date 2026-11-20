@@ -36,7 +36,11 @@ namespace Telephony {
 using namespace AppExecFwk;
 using namespace OHOS::EventFwk;
 using namespace NetManagerStandard;
+static constexpr uint32_t MCC_CHANGE_ACTIVATE_DELAY_MS = 35 * 1000;
 static const int32_t ESM_FLAG_INVALID = -1;
+static constexpr int32_t SIM_ACCOUNT_LOADED_BUT_SIMID_INVALID = 2;
+static constexpr int32_t SIM_ACCOUNT_LOADED_RECEIVE = 3;
+static constexpr int32_t APN_CREATE_ERROR_FIRST_CNT = 3;
 const std::string DEFAULT_DATA_ROAMING = "persist.telephony.defaultdataroaming";
 #ifdef BASE_POWER_IMPROVEMENT
 constexpr const char *PERMISSION_STARTUP_COMPLETED = "ohos.permission.RECEIVER_STARTUP_COMPLETED";
@@ -44,6 +48,11 @@ constexpr const char *PERMISSION_STARTUP_COMPLETED = "ohos.permission.RECEIVER_S
 constexpr const char *PERSIST_EDM_MOBILE_DATA_POLICY = "persist.edm.mobile_data_policy";
 constexpr const char *MOBILE_DATA_POLICY_FORCE_OPEN = "force_open";
 constexpr const char *MOBILE_DATA_POLICY_DISALLOW = "disallow";
+constexpr const char *SIM_ACCOUNT_LOADED = "SIM_ACCOUNT_LOADED";
+constexpr const char *GCF_LAST_PLMN = "00101";
+constexpr const char *GCF_CUR_PLMN = "24681";
+constexpr const char *CN_MCC = "460";
+constexpr const char *OUT_BORDER_MCC = "454";
 CellularDataHandler::CellularDataHandler(int32_t slotId)
     : TelEventHandler("CellularDataHandler"), slotId_(slotId)
 {}
@@ -53,7 +62,7 @@ void CellularDataHandler::Init()
     lastApnItem_ = new ApnItem();
     apnManager_ = std::make_unique<ApnManager>().release();
     dataSwitchSettings_ = std::make_unique<DataSwitchSettings>(slotId_);
-    connectionManager_ = std::make_unique<DataConnectionManager>(slotId_).release();
+    connectionManager_ = std::make_shared<DataConnectionManager>(slotId_);
     settingObserver_ = new (std::nothrow) CellularDataSettingObserver(
         std::weak_ptr<TelEventHandler>(std::static_pointer_cast<TelEventHandler>(shared_from_this())));
     roamingObserver_ = new (std::nothrow) CellularDataRoamingObserver(
@@ -97,6 +106,12 @@ bool CellularDataHandler::ReleaseNet(const NetRequest &request)
 
 bool CellularDataHandler::RequestNet(const NetRequest &request)
 {
+#ifdef BASE_POWER_IMPROVEMENT
+    if (CellularDataPowerSaveModeSubscriber::GetPowerSaveModeFlag()) {
+        TELEPHONY_LOGE("Prohibit network requests in power save mode");
+        return false;
+    }
+#endif
     std::unique_ptr<NetRequest> netRequest = std::make_unique<NetRequest>();
     if (netRequest == nullptr) {
         TELEPHONY_LOGE("Netrequest is null");
@@ -104,51 +119,13 @@ bool CellularDataHandler::RequestNet(const NetRequest &request)
     }
     netRequest->capability = ApnManager::FindBestCapability(request.capability);
     netRequest->ident = request.ident;
-    netRequest->registerType = request.registerType;
     netRequest->bearTypes = request.bearTypes;
-    netRequest->uid = request.uid;
     AppExecFwk::InnerEvent::Pointer event =
         InnerEvent::Get(CellularDataEventCode::MSG_REQUEST_NETWORK, netRequest, TYPE_REQUEST_NET);
     return SendEvent(event);
 }
 
-bool CellularDataHandler::AddUid(const NetRequest &request)
-{
-    int32_t id = ApnManager::FindApnIdByCapability(ApnManager::FindBestCapability(request.capability));
-
-    if (!apnManager_) {
-        TELEPHONY_LOGE("apnManager_ is nullptr");
-        return false;
-    }
-
-    sptr<ApnHolder> apnHolder = apnManager_->FindApnHolderById(id);
-    if (apnHolder == nullptr) {
-        TELEPHONY_LOGE("apnHolder is nullptr");
-        return false;
-    }
-    apnHolder->AddUid(request);
-
-    return true;
-}
-
-bool CellularDataHandler::RemoveUid(const NetRequest &request)
-{
-    int32_t id = ApnManager::FindApnIdByCapability(ApnManager::FindBestCapability(request.capability));
-
-    if (!apnManager_) {
-        TELEPHONY_LOGE("apnManager_ is nullptr");
-        return false;
-    }
-
-    sptr<ApnHolder> apnHolder = apnManager_->FindApnHolderById(id);
-    if (apnHolder == nullptr) {
-        TELEPHONY_LOGE("apnHolder is nullptr");
-        return false;
-    }
-    apnHolder->RemoveUid(request);
-    return true;
-}
-
+__attribute__((no_sanitize("cfi")))
 int32_t CellularDataHandler::SetCellularDataEnable(bool userDataOn)
 {
     if (dataSwitchSettings_ == nullptr) {
@@ -227,22 +204,6 @@ int32_t CellularDataHandler::IsCellularDataRoamingEnabled(bool &dataRoamingEnabl
     return TELEPHONY_ERR_SUCCESS;
 }
 
-int32_t CellularDataHandler::GetIntelligenceSwitchState(bool &switchState)
-{
-    if (dataSwitchSettings_ == nullptr) {
-        TELEPHONY_LOGE("Slot%{public}d: dataSwitchSettings_ is null.", slotId_);
-        return TELEPHONY_ERR_LOCAL_PTR_NULL;
-    }
-    bool switchEnabled = false;
-    int32_t result = dataSwitchSettings_->QueryIntelligenceSwitchStatus(switchEnabled);
-    if (result != TELEPHONY_ERR_SUCCESS) {
-        TELEPHONY_LOGE("Slot%{public}d: Query result: %{public}d", slotId_, result);
-    }
-    TELEPHONY_LOGI("GetIntelligenceSwitchState: %{public}d    -- %{public}d", switchState, switchEnabled);
-    switchState = switchEnabled;
-    return result;
-}
-
 int32_t CellularDataHandler::SetCellularDataRoamingEnabled(bool dataRoamingEnabled)
 {
     if (dataSwitchSettings_ == nullptr) {
@@ -288,6 +249,10 @@ void CellularDataHandler::ClearAllConnections(DisConnectionReason reason)
         return;
     }
     for (const sptr<ApnHolder> &apn : apnManager_->GetAllApnHolder()) {
+        if (apn->IsMmsType()) {
+            TELEPHONY_LOGE("Slot%{public}d: apn is mms type", slotId_);
+            continue;
+        }
         ClearConnection(apn, reason);
     }
 
@@ -403,6 +368,7 @@ void CellularDataHandler::RadioPsConnectionAttached(const InnerEvent::Pointer &e
         TELEPHONY_LOGE("Slot%{public}d: event or apnManager_ is null", slotId_);
         return;
     }
+    isMccChanged_ = false;
     EstablishAllApnsIfConnectable();
 }
 
@@ -413,6 +379,7 @@ void CellularDataHandler::RoamingStateOn(const InnerEvent::Pointer &event)
         TELEPHONY_LOGE("Slot%{public}d: event or dataSwitchSettings_ or apnManager_ is null", slotId_);
         return;
     }
+    isMccChanged_ = false;
     bool roamingState = false;
     if (CoreManagerInner::GetInstance().GetPsRoamingState(slotId_) > 0) {
         roamingState = true;
@@ -501,40 +468,62 @@ void CellularDataHandler::EstablishAllApnsIfConnectable()
 
 bool CellularDataHandler::SetDataPermittedForMms(bool dataPermittedForMms)
 {
-    if (incallDataStateMachine_ != nullptr) {
-        TELEPHONY_LOGI("Slot%{public}d: incall data active", slotId_);
+    TELEPHONY_LOGI("SetDataPermittedForMms:%{public}d", dataPermittedForMms);
+    // incallDataStateMachine_ 创建后常驻（通话结束仅 DeInit 清内部状态，不清本指针），
+    // 不能以指针非空判定通话中；须以状态机记录的实际通话状态判定（IDLE/DISCONNECTED 视为已结束）
+    if (incallDataStateMachine_ != nullptr &&
+        incallDataStateMachine_->GetCallState() != static_cast<int32_t>(TelCallStatus::CALL_STATUS_IDLE) &&
+        incallDataStateMachine_->GetCallState() != static_cast<int32_t>(TelCallStatus::CALL_STATUS_DISCONNECTED)) {
+        TELEPHONY_LOGI("Slot%{public}d: incall data active, callState:%{public}d", slotId_,
+            incallDataStateMachine_->GetCallState());
         return false;
+    }
+    // For slotId=3 in TSTS mode, do not send SetDataPermitted to slot0 or slot3
+    if (slotId_ == CELLDATA_SLOT_ID_3 && CellularDataUtils::IsTstsModeEnabled()) {
+        TELEPHONY_LOGI("Slot%{public}d: TSTS mode, skip SetDataPermitted for MMS", slotId_);
+        return true;
     }
     if (CheckDataPermittedByDsds()) {
         TELEPHONY_LOGI("Slot%{public}d: data permitted", slotId_);
         return false;
     }
     CoreManagerInner &coreInner = CoreManagerInner::GetInstance();
-    const int32_t defSlotId = coreInner.GetDefaultCellularDataSlotId();
-    SetDataPermitted(defSlotId, !dataPermittedForMms);
 #ifdef OHOS_BUILD_ENABLE_TELEPHONY_EXT
     if (TELEPHONY_EXT_WRAPPER.isVSimEnabled_ && TELEPHONY_EXT_WRAPPER.isVSimEnabled_()) {
-        SetDataPermitted(CELLULAR_DATA_VSIM_SLOT_ID, !dataPermittedForMms);
+        int32_t count = coreInner.GetMaxSimCount();
+        for (auto slotId = 0; slotId < count; slotId++) {
+            if (slotId != slotId_ && slotId != CELLULAR_DATA_VSIM_SLOT_ID) {
+                SetDataPermitted(slotId, false);
+            } else if (slotId == CELLULAR_DATA_VSIM_SLOT_ID) {
+                SetDataPermitted(slotId, !dataPermittedForMms);
+            }
+        }
+    } else {
+#endif
+        int32_t defSlotId = coreInner.GetDefaultCellularDataSlotId();
+        SetDataPermitted(defSlotId, !dataPermittedForMms);
+        SetDataPermitted(slotId_, dataPermittedForMms);
+        DelayedRefSingleton<CellularDataService>::GetInstance().ChangeConnectionForDsds(defSlotId,
+            !dataPermittedForMms);
+#ifdef OHOS_BUILD_ENABLE_TELEPHONY_EXT
     }
 #endif
-    SetDataPermitted(slotId_, dataPermittedForMms);
-    DelayedRefSingleton<CellularDataService>::GetInstance().ChangeConnectionForDsds(defSlotId, !dataPermittedForMms);
     return true;
 }
 
 bool CellularDataHandler::CheckDataPermittedByDsds()
 {
-    if (TELEPHONY_EXT_WRAPPER.getVSimSlotId_) {
-        int vSimSlotId = INVALID_SLOT_ID;
-        TELEPHONY_EXT_WRAPPER.getVSimSlotId_(vSimSlotId);
-        if (vSimSlotId == CELLULAR_DATA_VSIM_SLOT_ID && slotId_ == CELLULAR_DATA_VSIM_SLOT_ID) {
-            return true;
-        }
+#ifdef OHOS_BUILD_ENABLE_TELEPHONY_EXT
+    if (TELEPHONY_EXT_WRAPPER.isVSimEnabled_ && TELEPHONY_EXT_WRAPPER.isVSimEnabled_() &&
+        TELEPHONY_EXT_WRAPPER.isVSimInDisableProcess_ && !TELEPHONY_EXT_WRAPPER.isVSimInDisableProcess_()) {
+        return (slotId_ == CELLULAR_DATA_VSIM_SLOT_ID);
     }
+#endif
     CoreManagerInner &coreInner = CoreManagerInner::GetInstance();
     const int32_t defSlotId = coreInner.GetDefaultCellularDataSlotId();
-    int32_t dsdsMode = DSDS_MODE_V2;
-    coreInner.GetDsdsMode(dsdsMode);
+    int32_t dsdsModeValue = DSDS_MODE_V2;
+    coreInner.GetDsdsMode(dsdsModeValue);
+    int32_t dsdsMode = CellularDataUtils::GetDsdsModeForSlots(defSlotId, slotId_, dsdsModeValue);
     if (defSlotId != slotId_ && dsdsMode == DSDS_MODE_V2) {
         TELEPHONY_LOGI("Slot%{public}d: default:%{public}d, current:%{public}d, dsdsMode:%{public}d", slotId_,
             defSlotId, slotId_, dsdsMode);
@@ -566,18 +555,23 @@ bool CellularDataHandler::CheckCellularDataSlotId(sptr<ApnHolder> &apnHolder)
         TELEPHONY_LOGE("slot%{public}d, VSimEnabled & not mms type, ret false", slotId_);
         return false;
     }
-    if (TELEPHONY_EXT_WRAPPER.isDualCellularCardAllowed_) {
-        if (TELEPHONY_EXT_WRAPPER.isDualCellularCardAllowed_()) {
+    // LCOV_EXCL_START
+    if (slotId_ >= DISTRIBUTED_MULTI_DEVICE_SLOTID_START) {
+        if (TELEPHONY_EXT_WRAPPER.isDistributedCellularEnabledForSlot_ &&
+            TELEPHONY_EXT_WRAPPER.isDistributedCellularEnabledForSlot_(slotId_)) {
             return true;
         }
+        return false;
     }
+    if (TELEPHONY_EXT_WRAPPER.isDualCellularCardAllowed_ &&
+        TELEPHONY_EXT_WRAPPER.isDualCellularCardAllowed_()) {
+        return true;
+    }
+    // LCOV_EXCL_STOP
 #endif
 
     if (defSlotId != slotId_ && !apnType.compare(DATA_CONTEXT_ROLE_DEFAULT)) {
         TELEPHONY_LOGD("Slot%{public}d: default:%{public}d, current:%{public}d", slotId_, defSlotId, slotId_);
-        CellularDataHiSysEvent::WriteDataActivateFaultEvent(slotId_, SWITCH_ON,
-            CellularDataErrorCode::DATA_ERROR_CELLULAR_DATA_SLOT_ID_MISMATCH,
-            "Default cellular data slot id is not current slot id");
         return false;
     }
     return true;
@@ -589,33 +583,35 @@ bool CellularDataHandler::CheckAttachAndSimState(sptr<ApnHolder> &apnHolder)
         TELEPHONY_LOGE("Slot%{public}d: apnHolder is null", slotId_);
         return false;
     }
+    if (isMccChanged_) {
+        return false;
+    }
     CoreManagerInner &coreInner = CoreManagerInner::GetInstance();
     bool attached = coreInner.GetPsRegState(slotId_) == (int32_t)RegServiceState::REG_STATE_IN_SERVICE;
     bool isSimStateReadyOrLoaded = IsSimStateReadyOrLoaded();
     TELEPHONY_LOGD("Slot%{public}d: attached: %{public}d simState: %{public}d isRilApnAttached: %{public}d",
         slotId_, attached, isSimStateReadyOrLoaded, isRilApnAttached_);
-    if (apnHolder->IsMmsType() && isSimStateReadyOrLoaded && !attached) {
+    if (apnHolder->IsMmsType() && isSimStateReadyOrLoaded) {
         if (!HasInnerEvent(CellularDataEventCode::MSG_RESUME_DATA_PERMITTED_TIMEOUT)) {
             SendEvent(CellularDataEventCode::MSG_RESUME_DATA_PERMITTED_TIMEOUT,
                 apnHolder->IsMmsType(), RESUME_DATA_PERMITTED_TIMEOUT);
         }
         SetDataPermittedForMms(true);
-        return false;
+        if (!attached) {
+            return false;
+        }
     }
     bool isEmergencyApn = apnHolder->IsEmergencyType();
     if (!isEmergencyApn && !attached) {
-        CellularDataHiSysEvent::WriteDataActivateFaultEvent(slotId_, SWITCH_ON,
-            CellularDataErrorCode::DATA_ERROR_PS_NOT_ATTACH, "It is not emergencyApn and not attached");
         return false;
     }
     if (!isEmergencyApn && !isSimStateReadyOrLoaded) {
-        CellularDataHiSysEvent::WriteDataActivateFaultEvent(slotId_, SWITCH_ON,
-            CellularDataErrorCode::DATA_ERROR_SIM_NOT_READY, "It is not emergencyApn and sim not ready");
         return false;
     }
     return isEmergencyApn || isSimStateReadyOrLoaded;
 }
 
+__attribute__((no_sanitize("cfi")))
 bool CellularDataHandler::CheckRoamingState(sptr<ApnHolder> &apnHolder)
 {
     if (dataSwitchSettings_ == nullptr || apnHolder == nullptr) {
@@ -681,14 +677,14 @@ bool CellularDataHandler::CheckApnState(sptr<ApnHolder> &apnHolder)
         return false;
     }
     if (apnHolder->GetApnState() == PROFILE_STATE_RETRYING) {
-        TELEPHONY_LOGD("during retry, check state fail");
+        TELEPHONY_LOGE("during retry, check state fail");
         return false;
     }
     if (apnHolder->GetApnState() == PROFILE_STATE_FAILED) {
         apnHolder->SetApnState(PROFILE_STATE_IDLE);
     }
     if (apnHolder->GetApnState() != PROFILE_STATE_IDLE) {
-        TELEPHONY_LOGD("Slot%{public}d: APN holder is not idle, apn state is %{public}d",
+        TELEPHONY_LOGE("Slot%{public}d: APN holder is not idle, apn state is %{public}d",
             slotId_, apnHolder->GetApnState());
         return false;
     }
@@ -745,9 +741,11 @@ void CellularDataHandler::AttemptEstablishDataConnection(sptr<ApnHolder> &apnHol
     }
 #endif
     if ((airplaneObserver_ != nullptr) && (airplaneObserver_->IsAirplaneModeOn())) {
+        TELEPHONY_LOGE("Slot%{public}d: IsAirplaneModeOn", slotId_);
         return;
     }
     if (!CheckCellularDataSlotId(apnHolder) || !CheckAttachAndSimState(apnHolder) || !CheckRoamingState(apnHolder)) {
+        TELEPHONY_LOGE("Slot%{public}d: Check apnHolder failed", slotId_);
         return;
     }
     DelayedSingleton<CellularDataHiSysEvent>::GetInstance()->SetCellularDataActivateStartTime();
@@ -758,8 +756,6 @@ void CellularDataHandler::AttemptEstablishDataConnection(sptr<ApnHolder> &apnHol
     }
     if (CheckMultiApnState(apnHolder)) {
         TELEPHONY_LOGE("Slot%{public}d: bip or dun is using", slotId_);
-        FinishTrace(HITRACE_TAG_OHOS);
-        return;
     }
     CoreManagerInner &coreInner = CoreManagerInner::GetInstance();
     int32_t radioTech = static_cast<int32_t>(RadioTech::RADIO_TECHNOLOGY_INVALID);
@@ -836,6 +832,7 @@ bool CellularDataHandler::EstablishDataConnection(sptr<ApnHolder> &apnHolder, in
             if (apnState == ApnProfileState::PROFILE_STATE_CONNECTING ||
                 apnState == ApnProfileState::PROFILE_STATE_CONNECTED) {
                 ClearAllConnections(DisConnectionReason::REASON_CHANGE_CONNECTION);
+                TELEPHONY_LOGE("Slot%{public}d: EstablishDataConnection apnState connect", slotId_);
                 return false;
             }
         }
@@ -886,9 +883,9 @@ bool CellularDataHandler::HandleCompatibleDataConnection(
     TELEPHONY_LOGI("Enter HandleCompatibleDataConnection");
     int32_t oldApnId = ApnManager::FindApnIdByCapability(stateMachine->GetCapability());
     int32_t newApnId = ApnManager::FindApnIdByCapability(apnHolder->GetCapability());
-    apnHolder->ReleaseAllCellularData();
     if (stateMachine->IsActiveState()) {
         TELEPHONY_LOGI("set reuse apnId[%{public}d] for apnId[%{public}d]", newApnId, oldApnId);
+        apnHolder->ReleaseAllCellularData();
         stateMachine->SetReuseApnCap(apnHolder->GetCapability());
         stateMachine->SetIfReuseSupplierId(true);
         return true;
@@ -946,6 +943,7 @@ void CellularDataHandler::DataConnCompleteUpdateState(const sptr<ApnHolder> &apn
     if (connectionManager_ != nullptr) {
         connectionManager_->StartStallDetectionTimer();
         connectionManager_->BeginNetStatistics();
+        TELEPHONY_LOGI("BeginNetStatistics");
     }
     if (!physicalConnectionActiveState_) {
         physicalConnectionActiveState_ = true;
@@ -977,7 +975,14 @@ std::shared_ptr<DataShare::DataShareHelper> CellularDataHandler::CreatorDataShar
         TELEPHONY_LOGE("remoteObj is nullptr.");
         return nullptr;
     }
-    return DataShare::DataShareHelper::Creator(remoteObj, CELLULAR_DATA_RDB_URI);
+    auto [ret, dataShareHelper] = DataShare::DataShareHelper::Create(remoteObj, CELLULAR_DATA_RDB_URI, "");
+    // LCOV_EXCL_START
+    if (ret != DataShare::E_OK) {
+        TELEPHONY_LOGE("CreatorDataShareHelper fail %{public}d.", ret);
+        return nullptr;
+    }
+    // LCOV_EXCL_STOP
+    return dataShareHelper;
 }
 
 bool CellularDataHandler::GetCurrentDataShareApnInfo(std::shared_ptr<DataShare::DataShareHelper> dataShareHelper,
@@ -1026,6 +1031,13 @@ void CellularDataHandler::UpdateApnInfo(const int32_t profileId)
         return;
     }
     if (profileIdValue != profileId) {
+        // LCOV_EXCL_START
+        if (apnManager_ != nullptr && !apnManager_->IsPreferIdChangedByMerge()) {
+            TELEPHONY_LOGI("preferId not changed by merge, skip UpdateApnInfo");
+            dataShareHelper->Release();
+            return;
+        }
+        // LCOV_EXCL_STOP
         DataShare::DataSharePredicates predicates;
         DataShare::DataShareValuesBucket values;
         double profileIdAsDouble = static_cast<double>(profileId);
@@ -1148,6 +1160,7 @@ void CellularDataHandler::RetryOrClearConnection(const sptr<ApnHolder> &apnHolde
 #ifdef OHOS_BUILD_ENABLE_TELEPHONY_EXT
         NotifyReqCellularData(false);
 #endif
+        EstablishAllApnsIfConnectable();
     } else if (reason == DisConnectionReason::REASON_PERMANENT_REJECT) {
         TELEPHONY_LOGI("permannent reject, mark bad and clear connection");
         apnHolder->SetApnBadState(true);
@@ -1247,12 +1260,21 @@ void CellularDataHandler::MsgEstablishDataConnection(const InnerEvent::Pointer &
         TELEPHONY_LOGE("Slot%{public}d: apnHolder is null", slotId_);
         return;
     }
-    TELEPHONY_LOGD("Slot%{public}d: APN holder type:%{public}s call:%{public}d", slotId_,
+    TELEPHONY_LOGI("Slot%{public}d: APN holder type:%{public}s call:%{public}d", slotId_,
         apnHolder->GetApnType().c_str(), apnHolder->IsDataCallEnabled());
-    if (apnHolder->IsDataCallEnabled()) {
+    bool isCardAllowData = true;
+    int32_t simId = CoreManagerInner::GetInstance().GetSimId(slotId_);
+    // LCOV_EXCL_START
+    if (TELEPHONY_EXT_WRAPPER.isCardAllowData_ &&
+        !TELEPHONY_EXT_WRAPPER.isCardAllowData_(simId, apnHolder->GetCapability())) {
+        isCardAllowData = false;
+    }
+    // LCOV_EXCL_STOP
+    if (isCardAllowData && apnHolder->IsDataCallEnabled()) {
         AttemptEstablishDataConnection(apnHolder);
     } else {
-        TELEPHONY_LOGD("MsgEstablishDataConnection IsDataCallEnabled is false");
+        TELEPHONY_LOGI("Slot%{public}d, MsgEstablishDataConnection IsDataCallEnabled is false,"
+            "apnType: %{public}s", slotId_, apnHolder->GetApnType().c_str());
         DisConnectionReason reason = DisConnectionReason::REASON_CHANGE_CONNECTION;
         std::unique_ptr<uint64_t> disconnectBearType = event->GetUniqueObject<uint64_t>();
         int32_t radioTech = static_cast<int32_t>(RadioTech::RADIO_TECHNOLOGY_INVALID);
@@ -1264,7 +1286,16 @@ void CellularDataHandler::MsgEstablishDataConnection(const InnerEvent::Pointer &
         FindDisConnectionReason(reason, disconnectBearType, apnType);
         if (reason == DisConnectionReason::REASON_HANDOVER_CONNECTION &&
                 apnType.compare(DATA_CONTEXT_ROLE_DEFAULT) == 0) {
-            isHandoverOccurred_ = true;
+            int primarySlotId = INVALID_SLOT_ID;
+            CoreManagerInner::GetInstance().GetPrimarySlotId(primarySlotId);
+            // LCOV_EXCL_START
+            if (slotId_ != primarySlotId) {
+                isHandoverOccurred_ = false;
+                reason = DisConnectionReason::REASON_CLEAR_CONNECTION;
+            } else {
+                isHandoverOccurred_ = true;
+            }
+            // LCOV_EXCL_STOP
         }
         ClearConnection(apnHolder, reason);
     }
@@ -1284,33 +1315,7 @@ bool CellularDataHandler::IsSimRequestNetOnVSimEnabled(int32_t reqType, bool isM
     return false;
 }
 
-void CellularDataHandler::HandleMmsRequestOnVsimEnabled(int32_t reqType, bool isMmsType)
-{
-    if (!isMmsType || slotId_ == CELLULAR_DATA_VSIM_SLOT_ID) {
-        return;
-    }
-    if (TELEPHONY_EXT_WRAPPER.isVSimEnabled_ == nullptr || !TELEPHONY_EXT_WRAPPER.isVSimEnabled_() ||
-        TELEPHONY_EXT_WRAPPER.isVSimInDisableProcess_ == nullptr || TELEPHONY_EXT_WRAPPER.isVSimInDisableProcess_()) {
-        return;
-    }
-    if (reqType == TYPE_REQUEST_NET) {
-        SetDataPermittedForSlotId(slotId_);
-    } else {
-        SetDataPermittedForSlotId(CELLULAR_DATA_VSIM_SLOT_ID);
-    }
-}
- 
-void CellularDataHandler::SetDataPermittedForSlotId(const int32_t slotId)
-{
-    TELEPHONY_LOGI("SetDataPermittedForSlotId slotId %{public}d", slotId);
-    CoreManagerInner &coreInner = CoreManagerInner::GetInstance();
-    int32_t count = coreInner.GetMaxSimCount();
-    for (auto id = 0; id < count; id++) {
-        SetDataPermitted(id, id == slotId);
-    }
-    SetDataPermitted(CELLULAR_DATA_VSIM_SLOT_ID, slotId == CELLULAR_DATA_VSIM_SLOT_ID);
-}
-
+// LCOV_EXCL_START
 bool CellularDataHandler::NotifyReqCellularData(bool isCellularDataRequested)
 {
     if (TELEPHONY_EXT_WRAPPER.dynamicLoadNotifyReqCellularDataStatus_) {
@@ -1320,15 +1325,14 @@ bool CellularDataHandler::NotifyReqCellularData(bool isCellularDataRequested)
     }
     return false;
 }
+// LCOV_EXCL_STOP
 #endif
 
 void CellularDataHandler::SetNetRequest(NetRequest &request, const std::unique_ptr<NetRequest> &netRequest)
 {
     request.ident = netRequest->ident;
     request.capability = netRequest->capability;
-    request.registerType = netRequest->registerType;
     request.bearTypes = netRequest->bearTypes;
-    request.uid = netRequest->uid;
 }
 
 void CellularDataHandler::SendEstablishDataConnectionEvent(int32_t id, uint64_t disconnectBearType)
@@ -1340,19 +1344,6 @@ void CellularDataHandler::SendEstablishDataConnectionEvent(int32_t id, uint64_t 
     }
 }
 
-void CellularDataHandler::ConnectIfNeed(
-    const InnerEvent::Pointer &event, sptr<ApnHolder> apnHolder, const NetRequest &request)
-{
-    if (event == nullptr || apnHolder == nullptr) {
-        return;
-    }
-    if (event->GetParam() == TYPE_REQUEST_NET) {
-        TELEPHONY_LOGD("try to activate Cellular");
-        apnHolder->RequestCellularData(request);
-        int32_t id = ApnManager::FindApnIdByCapability(request.capability);
-        SendEstablishDataConnectionEvent(id, request.bearTypes);
-    }
-}
 #ifdef BASE_POWER_IMPROVEMENT
 void CellularDataHandler::SubscribeTelePowerEvent()
 {
@@ -1376,6 +1367,7 @@ void CellularDataHandler::SubscribeTelePowerEvent()
 
 void CellularDataHandler::MsgRequestNetwork(const InnerEvent::Pointer &event)
 {
+    TELEPHONY_LOGI("Slot%{public}d: MsgRequestNetwork", slotId_);
     if (apnManager_ == nullptr || event == nullptr) {
         TELEPHONY_LOGE("Slot%{public}d: apnManager_ or event is null", slotId_);
         return;
@@ -1393,62 +1385,19 @@ void CellularDataHandler::MsgRequestNetwork(const InnerEvent::Pointer &event)
         TELEPHONY_LOGE("Slot%{public}d: apnHolder is null.", slotId_);
         return;
     }
-    WriteEventCellularRequest(request, event->GetParam());
-#ifdef OHOS_BUILD_ENABLE_TELEPHONY_EXT
-    if (TELEPHONY_EXT_WRAPPER.judgeOtherRequestHolding_ &&
-        TELEPHONY_EXT_WRAPPER.judgeOtherRequestHolding_(request, apnHolder->GetUidStatus())) {
-        ConnectIfNeed(event, apnHolder, request);
-        return;
-    }
-    if (IsSimRequestNetOnVSimEnabled(event->GetParam(), apnHolder->IsMmsType())) {
-        return;
-    }
-    HandleMmsRequestOnVsimEnabled(event->GetParam(), apnHolder->IsMmsType());
-#endif
 
-    bool isAllCellularDataAllowed = true;
+    if (event->GetParam() == TYPE_REQUEST_NET) {
+        apnHolder->RequestCellularData(request);
 #ifdef OHOS_BUILD_ENABLE_TELEPHONY_EXT
-    if (TELEPHONY_EXT_WRAPPER.isAllCellularDataAllowed_) {
-        isAllCellularDataAllowed =
-            TELEPHONY_EXT_WRAPPER.isAllCellularDataAllowed_(request, apnHolder->GetUidStatus());
-    }
+        NotifyReqCellularData(true);
 #endif
-    if (isAllCellularDataAllowed) {
-        TELEPHONY_LOGD("allow cellular data");
-        if (event->GetParam() == TYPE_REQUEST_NET) {
-            apnHolder->RequestCellularData(request);
-#ifdef OHOS_BUILD_ENABLE_TELEPHONY_EXT
-            NotifyReqCellularData(true);
-#endif
-        } else {
-            if (apnHolder->IsReqUidsEmpty()) {
-                apnHolder->ReleaseAllCellularData();
-            }
-#ifdef OHOS_BUILD_ENABLE_TELEPHONY_EXT
-            NotifyReqCellularData(false);
-#endif
-        }
     } else {
-        if (event->GetParam() == TYPE_REQUEST_NET) {
-            TELEPHONY_LOGD("not allow reqeust cellular data because of in controled");
-            return;
-        } else {
-            TELEPHONY_LOGD("release all cellular data");
-            apnHolder->ReleaseAllCellularData();
-        }
+        apnHolder->ReleaseAllCellularData();
+#ifdef OHOS_BUILD_ENABLE_TELEPHONY_EXT
+        NotifyReqCellularData(false);
+#endif
     }
     SendEstablishDataConnectionEvent(id, request.bearTypes);
-}
-
-bool CellularDataHandler::WriteEventCellularRequest(NetRequest request, int32_t state)
-{
-    if (request.capability == NetCap::NET_CAPABILITY_INTERNET &&
-        (request.bearTypes & (1ULL << NetBearType::BEARER_CELLULAR)) != 0) {
-        CellularDataHiSysEvent::WriteCellularRequestBehaviorEvent(
-            request.uid, request.ident, request.registerType, state);
-            return true;
-    }
-    return false;
 }
 
 void CellularDataHandler::ProcessEvent(const InnerEvent::Pointer &event)
@@ -1498,6 +1447,10 @@ void CellularDataHandler::OnScreenOff()
 void CellularDataHandler::OnDataShareReady()
 {
     RegisterDataSettingObserver();
+    if (!isSimAccountLoaded_ && !HasInnerEvent(RadioEvent::RADIO_SIM_ACCOUNT_LOADED)) {
+        StopLoadSimAccountTimer();
+        StartLoadSimAccountTimer(LOAD_RETRY_TIMES);
+    }
 }
 
 void CellularDataHandler::HandleScreenStateChanged(bool isScreenOn) const
@@ -1559,13 +1512,13 @@ void CellularDataHandler::HandleDBSettingIncallChanged(const AppExecFwk::InnerEv
 
 std::shared_ptr<IncallDataStateMachine> CellularDataHandler::CreateIncallDataStateMachine(int32_t callState)
 {
-    std::shared_ptr<IncallDataStateMachine> incallDataStateMachine = std::make_shared<IncallDataStateMachine>(slotId_,
-        std::weak_ptr<TelEventHandler>(std::static_pointer_cast<TelEventHandler>(shared_from_this())), apnManager_);
+    std::shared_ptr<IncallDataStateMachine> incallDataStateMachine = std::make_shared<IncallDataStateMachine>();
     if (incallDataStateMachine == nullptr) {
         TELEPHONY_LOGE("Slot%{public}d: incallDataStateMachine is null", slotId_);
         return nullptr;
     }
-    incallDataStateMachine->Init(callState);
+    incallDataStateMachine->Init(callState, slotId_,
+        std::weak_ptr<TelEventHandler>(std::static_pointer_cast<TelEventHandler>(shared_from_this())), apnManager_);
     return incallDataStateMachine;
 }
 
@@ -1604,12 +1557,14 @@ void CellularDataHandler::HandleCallChanged(int32_t state)
 
 void CellularDataHandler::HandleImsCallChanged(int32_t state)
 {
+    std::unique_lock<std::mutex> lock(initMutex_);
     if (state == TelCallStatus::CALL_STATUS_DIALING || state == TelCallStatus::CALL_STATUS_INCOMING) {
         if (incallDataStateMachine_ == nullptr) {
             incallDataStateMachine_ = CreateIncallDataStateMachine(state);
         } else {
             if (incallDataStateMachine_->GetCurrentState() == nullptr) {
-                incallDataStateMachine_->Init(state);
+                incallDataStateMachine_->Init(state, slotId_, std::weak_ptr<TelEventHandler>(
+                    std::static_pointer_cast<TelEventHandler>(shared_from_this())), apnManager_);
             }
         }
     }
@@ -1618,6 +1573,7 @@ void CellularDataHandler::HandleImsCallChanged(int32_t state)
         return;
     }
     incallDataStateMachine_->UpdateCallState(state);
+    lock.unlock();
     if (state == TelCallStatus::CALL_STATUS_DIALING || state == TelCallStatus::CALL_STATUS_INCOMING) {
         InnerEvent::Pointer incallEvent = InnerEvent::Get(CellularDataEventCode::MSG_SM_INCALL_DATA_CALL_STARTED);
         incallDataStateMachine_->SendEvent(incallEvent);
@@ -1660,19 +1616,32 @@ void CellularDataHandler::HandleVoiceCallChanged(int32_t state)
 void CellularDataHandler::HandleDefaultDataSubscriptionChanged()
 {
     TELEPHONY_LOGI("Slot%{public}d", slotId_);
-    if (CheckDataPermittedByDsds()) {
-        SetDataPermitted(slotId_, true);
+    // For slotId=3 in TSTS mode, do not send SetDataPermitted
+    CoreManagerInner &coreInner = CoreManagerInner::GetInstance();
+    const int32_t defSlotId = coreInner.GetDefaultCellularDataSlotId();
+    if (defSlotId >= DISTRIBUTED_MULTI_DEVICE_SLOTID_START) {
+        TELEPHONY_LOGI("default slot is distributed, skip SetDataPermitted");
+    } else if ((slotId_ == CELLDATA_SLOT_ID_3 && CellularDataUtils::IsTstsModeEnabled()) ||
+        (slotId_ == CELLDATA_SLOT_ID_2)) {
+        TELEPHONY_LOGI("TSTS mode, skip SetDataPermitted for slotId=3");
     } else {
-        SetDataPermitted(slotId_, false);
+        if (CheckDataPermittedByDsds()) {
+            SetDataPermitted(slotId_, true);
+        } else {
+            SetDataPermitted(slotId_, false);
+        }
     }
     if (dataSwitchSettings_ != nullptr) {
         dataSwitchSettings_->LoadSwitchValue();
     }
-    CoreManagerInner &coreInner = CoreManagerInner::GetInstance();
-    const int32_t defSlotId = coreInner.GetDefaultCellularDataSlotId();
+    bool isVirtualModemSlot = false;
+#ifdef OHOS_BUILD_ENABLE_TELEPHONY_EXT
+    isVirtualModemSlot =
+        TELEPHONY_EXT_WRAPPER.isVirtualModemSlot_ && TELEPHONY_EXT_WRAPPER.isVirtualModemSlot_(slotId_);
+#endif
     if (defSlotId == slotId_) {
         SendEvent(CellularDataEventCode::MSG_ESTABLISH_ALL_APNS_IF_CONNECTABLE);
-    } else {
+    } else if (!isVirtualModemSlot) {
         ClearAllConnections(DisConnectionReason::REASON_CLEAR_CONNECTION);
     }
 }
@@ -1688,7 +1657,6 @@ void CellularDataHandler::ReleaseAllNetworkRequest()
             continue;
         }
         apnHolder->ReleaseAllCellularData();
-        apnHolder->ReleaseAllUids();
     }
 }
 
@@ -1777,15 +1745,34 @@ void CellularDataHandler::HandleEstablishAllApnsIfConnectable(const AppExecFwk::
     EstablishAllApnsIfConnectable();
 }
 
+void CellularDataHandler::ReportEventToChr(int32_t slotId, const char* scenario, int32_t cause)
+{
+    #ifdef OHOS_BUILD_ENABLE_TELEPHONY_EXT
+        if (TELEPHONY_EXT_WRAPPER.reportEventToChr_) {
+            TELEPHONY_EXT_WRAPPER.reportEventToChr_(slotId, scenario, cause);
+        }
+    #else
+        TELEPHONY_LOGE("not support telephony ext");
+    #endif
+}
+
 void CellularDataHandler::HandleSimAccountLoaded()
 {
+    StopLoadSimAccountTimer();
     CellularDataNetAgent::GetInstance().UnregisterNetSupplierForSimUpdate(slotId_);
+    int32_t simId = CoreManagerInner::GetInstance().GetSimId(slotId_);
+    if (simId <= INVALID_SIM_ID) {
+        ReportEventToChr(slotId_, SIM_ACCOUNT_LOADED, SIM_ACCOUNT_LOADED_BUT_SIMID_INVALID);
+    }
     bool registerRes = CellularDataNetAgent::GetInstance().RegisterNetSupplier(slotId_);
     if (!registerRes) {
         TELEPHONY_LOGE("Slot%{public}d register supplierid fail", slotId_);
         CellularDataHiSysEvent::WriteDataActivateFaultEvent(slotId_, SWITCH_ON,
             CellularDataErrorCode::DATA_ERROR_REGISTER_SUPPLIERID_FAIL,
             "register supplierid fail");
+        isSimAccountLoaded_ = false;
+    } else {
+        isSimAccountLoaded_ = true;
     }
     if (slotId_ == 0) {
         CellularDataNetAgent::GetInstance().UnregisterPolicyCallback();
@@ -1797,7 +1784,7 @@ void CellularDataHandler::HandleSimAccountLoaded()
     }
     CoreManagerInner &coreInner = CoreManagerInner::GetInstance();
     const int32_t defSlotId = coreInner.GetDefaultCellularDataSlotId();
-    isSimAccountLoaded_ = true;
+    ReportEventToChr(slotId_, SIM_ACCOUNT_LOADED, SIM_ACCOUNT_LOADED_RECEIVE);
     CellularDataHiSysEvent::WriteDataActivateFaultEvent(slotId_, SWITCH_ON,
         CellularDataErrorCode::DATA_ERROR_RECEIVE_SIM_ACCOUNT_READY,
         "receive sim account ready");
@@ -1813,6 +1800,43 @@ void CellularDataHandler::HandleSimAccountLoaded()
     }
 }
 
+void CellularDataHandler::HandleRetryLoadSimAccount(const AppExecFwk::InnerEvent::Pointer &event)
+{
+    if (event == nullptr) {
+        TELEPHONY_LOGE("Slot%{public}d: get retry load sim account event is null", slotId_);
+        return;
+    }
+    int32_t simId = CoreManagerInner::GetInstance().GetSimId(slotId_);
+    if (simId <= INVALID_SIM_ID) {
+        int32_t times = event->GetParam();
+        TELEPHONY_LOGE("RetryLoadSimAccount Slot%{public}d Invalid simId: %{public}d, Retry times: %{public}d",
+            slotId_, simId, times - 1);
+        StopLoadSimAccountTimer();
+        StartLoadSimAccountTimer(times - 1);
+    } else if (!isSimAccountLoaded_ && !HasInnerEvent(RadioEvent::RADIO_SIM_ACCOUNT_LOADED)) {
+        TELEPHONY_LOGI("RetryLoadSimAccount Slot%{public}d simId: %{public}d", slotId_, simId);
+        HandleSimAccountLoaded();
+    }
+}
+
+void CellularDataHandler::StartLoadSimAccountTimer(int32_t times)
+{
+    if (times <= 0) {
+        TELEPHONY_LOGE("Start load sim account retry failed finally");
+        return;
+    }
+    TELEPHONY_LOGD("Start load sim account retry detection");
+    if (!HasInnerEvent(CellularDataEventCode::MSG_RETRY_TO_LOAD_SIM_ACCOUNT)) {
+        SendEvent(CellularDataEventCode::MSG_RETRY_TO_LOAD_SIM_ACCOUNT, times, LOAD_RETRY_DELAY_TIME);
+    }
+}
+
+void CellularDataHandler::StopLoadSimAccountTimer()
+{
+    TELEPHONY_LOGD("Stop load sim account retry detection");
+    RemoveEvent(CellularDataEventCode::MSG_RETRY_TO_LOAD_SIM_ACCOUNT);
+}
+
 void CellularDataHandler::CreateApnItem()
 {
     if (apnManager_ == nullptr) {
@@ -1820,13 +1844,20 @@ void CellularDataHandler::CreateApnItem()
         return;
     }
     int32_t result = 0;
+    std::string errMsg = "";
     for (int32_t i = 0; i < DEFAULT_READ_APN_TIME; ++i) {
-        result = apnManager_->CreateAllApnItemByDatabase(slotId_);
+        errMsg = "";
+        result = apnManager_->CreateAllApnItemByDatabase(slotId_, errMsg);
         if (result != 0) {
             break;
         }
     }
     if (result == 0 && !HasInnerEvent(CellularDataEventCode::MSG_RETRY_TO_CREATE_APN)) {
+        if (retryCreateApnTimes_ == APN_CREATE_ERROR_FIRST_CNT) {
+            CellularDataHiSysEvent::WriteDataActivateFaultEvent(slotId_, SWITCH_ON,
+                CellularDataErrorCode::DATA_ERROR_CREATE_APN_EMPTY,
+                errMsg);
+        }
         if (retryCreateApnTimes_ < APN_CREATE_RETRY_TIMES) {
             retryCreateApnTimes_++;
             auto event = AppExecFwk::InnerEvent::Get(CellularDataEventCode::MSG_RETRY_TO_CREATE_APN);
@@ -1836,7 +1867,7 @@ void CellularDataHandler::CreateApnItem()
             if (isSimAccountLoaded_) {
                 CellularDataHiSysEvent::WriteDataActivateFaultEvent(slotId_, SWITCH_ON,
                     CellularDataErrorCode::DATA_ERROR_CREATE_APN_EMPTY,
-                    "create apn is null");
+                    errMsg);
             }
         }
     } else if (result != 0) {
@@ -1867,6 +1898,7 @@ bool CellularDataHandler::HandleApnChanged()
 
 void CellularDataHandler::HandleApnChanged(const InnerEvent::Pointer &event)
 {
+    TELEPHONY_LOGI("Slot%{public}d: HandleApnChanged with event", slotId_);
     if (apnManager_ == nullptr) {
         TELEPHONY_LOGE("Slot%{public}d: apnManager_ is null", slotId_);
         return;
@@ -1942,23 +1974,32 @@ void CellularDataHandler::HandleDsdsModeChanged(const AppExecFwk::InnerEvent::Po
         return;
     }
     TELEPHONY_LOGD("Slot%{public}d: DSDS changed with mode: %{public}d", slotId_, object->data);
-    int32_t dsdsMode = DSDS_MODE_V2;
-    CoreManagerInner::GetInstance().GetDsdsMode(dsdsMode);
-    if (object->data == dsdsMode) {
+    int32_t dsdsModeValue = DSDS_MODE_V2;
+    CoreManagerInner::GetInstance().GetDsdsMode(dsdsModeValue);
+    if (object->data == dsdsModeValue) {
         TELEPHONY_LOGD("Slot%{public}d: DSDS mode is the same!", slotId_);
         return;
     }
-    if (object->data < DSDS_MODE_V2) {
+    int32_t defSlotId = CoreManagerInner::GetInstance().GetDefaultCellularDataSlotId();
+    int32_t dsdsMode = CellularDataUtils::GetDsdsModeForSlots(defSlotId, slotId_, object->data);
+    if (dsdsMode < DSDS_MODE_V2) {
         TELEPHONY_LOGE("Slot%{public}d: DSDS mode is illegal!", slotId_);
         return;
     }
     CoreManagerInner::GetInstance().SetDsdsMode(object->data);
-    int32_t defaultSlotId = CoreManagerInner::GetInstance().GetDefaultCellularDataSlotId();
     int32_t simNum = CoreManagerInner::GetInstance().GetMaxSimCount();
     bool dataEnableStatus = true;
     IsCellularDataEnabled(dataEnableStatus);
     for (int32_t i = 0; i < simNum; ++i) {
-        if (defaultSlotId != i && object->data == DSDS_MODE_V2) {
+        if (i == CELLULAR_DATA_VSIM_SLOT_ID) {
+            continue;
+        }
+        // In TSTS mode, do not send SetDataPermitted to CELLDATA_SLOT_ID_3
+        if (CellularDataUtils::IsTstsModeEnabled() && i == CELLDATA_SLOT_ID_3) {
+            continue;
+        }
+        int32_t slotDsdsMode = CellularDataUtils::GetDsdsModeForSlots(defSlotId, i, object->data);
+        if (defSlotId != i && slotDsdsMode == DSDS_MODE_V2) {
             SetDataPermitted(i, false);
         } else {
             if (dataEnableStatus) {
@@ -2125,6 +2166,12 @@ bool CellularDataHandler::GetEsmFlagFromOpCfg()
 
 void CellularDataHandler::SetRilAttachApn()
 {
+    // LCOV_EXCL_START
+    if (IsBlockSetRilAttachApn()) {
+        TELEPHONY_LOGE("Slot%{public}d: block set attach apn", slotId_);
+        return;
+    }
+    // LCOV_EXCL_STOP
     if (!IsSimStateReadyOrLoaded()) {
         TELEPHONY_LOGE("Slot%{public}d: sim not ready", slotId_);
         return;
@@ -2462,12 +2509,16 @@ void CellularDataHandler::HandleDBSettingEnableChanged(const AppExecFwk::InnerEv
         TELEPHONY_LOGE("Slot%{public}d: dataSwitchSettings_ is null.", slotId_);
         return;
     }
-    if (TELEPHONY_EXT_WRAPPER.isVirtualModemConnected_ && TELEPHONY_EXT_WRAPPER.isVirtualModemConnected_()) {
-        TELEPHONY_LOGI("dc is connected, do nothing");
+    if (TELEPHONY_EXT_WRAPPER.isVirtualModemSlot_ && TELEPHONY_EXT_WRAPPER.isVirtualModemSlot_(slotId_)) {
+        TELEPHONY_LOGI("Slot%{public}d: dc is connected, do nothing", slotId_);
         return;
     }
     bool dataEnabled = true;
+#ifdef FEATURE_SINGLE_CARD
+    dataEnabled = dataSwitchSettings_->IsUserDataOn();
+#else
     dataSwitchSettings_->QueryUserDataStatus(dataEnabled);
+#endif
     CoreManagerInner &coreInner = CoreManagerInner::GetInstance();
     const int32_t defSlotId = coreInner.GetDefaultCellularDataSlotId();
     std::string dataPolicy = system::GetParameter(PERSIST_EDM_MOBILE_DATA_POLICY, "");
@@ -2778,24 +2829,6 @@ bool CellularDataHandler::IsCdma()
     return isCdma;
 }
 
-void CellularDataHandler::ReleaseCellularDataConnection()
-{
-    int32_t id = ApnManager::FindApnIdByCapability(OHOS::NetManagerStandard::NET_CAPABILITY_INTERNET);
-    if (!apnManager_) {
-        TELEPHONY_LOGE("apnManager_ is nullptr");
-        return;
-    }
-    OHOS::sptr<ApnHolder> apnHolder = apnManager_->FindApnHolderById(id);
-    if (apnHolder->GetUidStatus() == HasSystemUse::HAS) {
-        TELEPHONY_LOGI("system using, can not release");
-        return;
-    }
-    ClearConnection(apnHolder, DisConnectionReason::REASON_CLEAR_CONNECTION);
-#ifdef OHOS_BUILD_ENABLE_TELEPHONY_EXT
-    NotifyReqCellularData(false);
-#endif
-}
-
 bool CellularDataHandler::UpdateNetworkInfo()
 {
     if (connectionManager_ == nullptr) {
@@ -2843,7 +2876,7 @@ ApnActivateReportInfo CellularDataHandler::GetApnActReportInfo(uint32_t apnId)
     uint32_t topReason = 0;
     uint32_t topReasonCnt = 0;
     std::map<uint32_t, uint32_t> errorMap;
-    std::lock_guard<std::mutex> lock(apnActivateListMutex_);
+    std::unique_lock<std::mutex> lock(apnActivateListMutex_);
     EraseApnActivateList();
     for (uint32_t i = 0; i < apnActivateChrList_.size(); i++) {
         ApnActivateInfo info = apnActivateChrList_[i];
@@ -2862,7 +2895,7 @@ ApnActivateReportInfo CellularDataHandler::GetApnActReportInfo(uint32_t apnId)
             errorMap[info.reason] = 1;
         }
     }
-    apnActivateListMutex_.unlock();
+    lock.unlock();
     info.actTimes = totalActTimes;
     info.actSuccTimes = totalActSuccTimes;
     info.averDuration = totalActSuccTimes == 0 ? 0 : totalDuration / totalActSuccTimes;
@@ -2907,7 +2940,6 @@ void CellularDataHandler::SetApnActivateEnd(const std::shared_ptr<SetupDataCallR
     std::lock_guard<std::mutex> lock(apnActivateListMutex_);
     EraseApnActivateList();
     apnActivateChrList_.push_back(info);
-    apnActivateListMutex_.unlock();
 }
 
 void CellularDataHandler::EraseApnActivateList()
@@ -2921,6 +2953,22 @@ void CellularDataHandler::EraseApnActivateList()
             iter++;
         }
     }
+}
+
+bool CellularDataHandler::IsBlockSetRilAttachApn()
+{
+    std::u16string operatorNumeric;
+    CoreManagerInner::GetInstance().GetSimOperatorNumeric(slotId_, operatorNumeric);
+    std::string currentNumeric = Str16ToStr8(operatorNumeric);
+    // LCOV_EXCL_START
+    if (lastNumeric_ == GCF_LAST_PLMN && currentNumeric == GCF_CUR_PLMN) {
+        int32_t psRadioTech = 0;
+        CoreManagerInner::GetInstance().GetPsRadioTech(slotId_, psRadioTech);
+        return (psRadioTech == static_cast<int32_t>(RadioTech::RADIO_TECHNOLOGY_NR));
+    }
+    // LCOV_EXCL_STOP
+    lastNumeric_ = currentNumeric;
+    return false;
 }
 
 int64_t CellularDataHandler::GetCurTime()
@@ -2978,5 +3026,34 @@ void CellularDataHandler::ReplyCommonEvent(std::shared_ptr<CellularDataPowerSave
     RemoveEvent(CellularDataEventCode::MSG_TIMEOUT_TO_REPLY_COMMON_EVENT);
 }
 #endif
+
+void CellularDataHandler::HandleMccChangeDelay(const AppExecFwk::InnerEvent::Pointer &event)
+{
+    isMccChanged_ = false;
+    EstablishAllApnsIfConnectable();
+}
+ 
+void CellularDataHandler::HandleResidentNetworkChanged(const AppExecFwk::InnerEvent::Pointer &event)
+{
+    if (event == nullptr) {
+        return;
+    }
+    auto object = event->GetSharedObject<std::string>();
+    if (object == nullptr) {
+        return;
+    }
+    std::string plmn = *object;
+    if (plmn.length() < DEFAULT_MCC_SIZE) {
+        return;
+    }
+    bool userDataRoamingOn = dataSwitchSettings_->IsUserDataRoamingOn();
+    std::string currentMcc = plmn.substr(0, DEFAULT_MCC_SIZE);
+    if (lastMcc_ == CN_MCC && currentMcc == OUT_BORDER_MCC && !userDataRoamingOn) {
+        TELEPHONY_LOGI("Slot%{public}d: mcc changed", slotId_);
+        isMccChanged_ = true;
+        SendEvent(CellularDataEventCode::MSG_MCC_CHANGE_ACTIVATE_DELAY, 0, MCC_CHANGE_ACTIVATE_DELAY_MS);
+    }
+    lastMcc_ = currentMcc;
+}
 } // namespace Telephony
 } // namespace OHOS

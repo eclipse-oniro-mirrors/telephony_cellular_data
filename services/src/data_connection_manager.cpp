@@ -22,6 +22,7 @@
 
 namespace OHOS {
 namespace Telephony {
+
 DataConnectionManager::DataConnectionManager(int32_t slotId) : StateMachine("DataConnectionManager"), slotId_(slotId)
 {
     connectionMonitor_ = std::make_shared<DataConnectionMonitor>(slotId);
@@ -40,7 +41,7 @@ DataConnectionManager::~DataConnectionManager()
 
 void DataConnectionManager::Init()
 {
-    ccmDefaultState_ = std::make_unique<CcmDefaultState>(*this, "CcmDefaultState").release();
+    ccmDefaultState_ = std::make_shared<CcmDefaultState>(*this, "CcmDefaultState");
     if (ccmDefaultState_ == nullptr) {
         TELEPHONY_LOGE("Slot%{public}d: ccmDefaultState_ is null", slotId_);
         return;
@@ -408,6 +409,10 @@ void DataConnectionManager::GetDefaultTcpBufferConfig()
     tcpBufferConfigMap_.clear();
     for (std::string tcpBuffer : tcpBufferVec) {
         std::vector<std::string> str = CellularDataUtils::Split(tcpBuffer, ":");
+        if (str.size() < VALID_VECTOR_SIZE) {
+            TELEPHONY_LOGE("Invalid tcp buffer config format: %{public}s", tcpBuffer.c_str());
+            continue;
+        }
         tcpBufferConfigMap_.emplace(str.front(), str.back());
     }
     TELEPHONY_LOGI("Slot%{public}d: TCP_BUFFER_CONFIG_MAP size is %{public}zu", slotId_, tcpBufferConfigMap_.size());
@@ -479,6 +484,9 @@ void DataConnectionManager::HandleScreenStateChanged(bool isScreenOn) const
 
 void CcmDefaultState::RadioNetworkSliceUrspRpt(const AppExecFwk::InnerEvent::Pointer &event)
 {
+    if (system::GetBoolParameter("persist.netmgr_ext.networkslice", false) == false) {
+        return;
+    }
     std::shared_ptr<NetworkSliceUrspInfo> networkSliceUrspInfo = event->GetSharedObject<NetworkSliceUrspInfo>();
     if (networkSliceUrspInfo == nullptr) {
         TELEPHONY_LOGE("networkSliceClient is null");
@@ -490,6 +498,9 @@ void CcmDefaultState::RadioNetworkSliceUrspRpt(const AppExecFwk::InnerEvent::Poi
 
 void CcmDefaultState::RadioNetworkSliceAllowedNssaiRpt(const AppExecFwk::InnerEvent::Pointer &event)
 {
+    if (system::GetBoolParameter("persist.netmgr_ext.networkslice", false) == false) {
+        return;
+    }
     std::shared_ptr<NetworkSliceAllowedNssaiInfo> networkSliceAllowedNssaiInfo
         = event->GetSharedObject<NetworkSliceAllowedNssaiInfo>();
     if (networkSliceAllowedNssaiInfo == nullptr) {
@@ -502,6 +513,9 @@ void CcmDefaultState::RadioNetworkSliceAllowedNssaiRpt(const AppExecFwk::InnerEv
 
 void CcmDefaultState::RadioNetworkSliceEhplmnRpt(const AppExecFwk::InnerEvent::Pointer &event)
 {
+    if (system::GetBoolParameter("persist.netmgr_ext.networkslice", false) == false) {
+        return;
+    }
     std::shared_ptr<NetworkSliceEhplmnInfo> networkSliceEhplmnInfo
         = event->GetSharedObject<NetworkSliceEhplmnInfo>();
     if (networkSliceEhplmnInfo == nullptr) {

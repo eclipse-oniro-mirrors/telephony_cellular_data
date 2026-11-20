@@ -46,8 +46,8 @@ public:
     private:
         std::weak_ptr<CellularDataStateMachine> cellularDataStateMachine_;
     };
-    CellularDataStateMachine(
-        sptr<DataConnectionManager> &cdConnectionManager, std::shared_ptr<TelEventHandler> &&cellularDataHandler)
+    CellularDataStateMachine(std::shared_ptr<DataConnectionManager> &cdConnectionManager,
+        std::shared_ptr<TelEventHandler> &&cellularDataHandler)
         : StateMachine("CellularDataStateMachine"), cdConnectionManager_(cdConnectionManager),
           cellularDataHandler_(std::move(cellularDataHandler)), cid_(0), capability_(0),
           rilRat_(RadioTech::RADIO_TECHNOLOGY_UNKNOWN), apnId_(0)
@@ -59,7 +59,7 @@ public:
     bool IsDisconnectingState() const;
     bool IsActiveState() const;
     bool IsDefaultState() const;
-    sptr<State> GetCurrentState() const;
+    std::shared_ptr<State> GetCurrentState() const;
     void SetCapability(uint64_t capability);
     uint64_t GetCapability() const;
     int32_t GetCid() const;
@@ -80,21 +80,22 @@ public:
     void SetIfReuseSupplierId(bool isReused);
     int32_t OnInterfaceLinkStateChanged(const std::string &ifName, bool up);
     void UnregisterNetInterfaceCallback();
+    void RestartRadio();
 
 protected:
-    sptr<State> activeState_;
-    sptr<State> inActiveState_;
-    sptr<State> activatingState_;
-    sptr<State> disconnectingState_;
-    sptr<State> defaultState_;
-    sptr<State> currentState_;
-    sptr<DataConnectionManager> cdConnectionManager_;
+    std::shared_ptr<State> activeState_;
+    std::shared_ptr<State> inActiveState_;
+    std::shared_ptr<State> activatingState_;
+    std::shared_ptr<State> disconnectingState_;
+    std::shared_ptr<State> defaultState_;
+    std::shared_ptr<State> currentState_;
+    std::shared_ptr<DataConnectionManager> cdConnectionManager_ = nullptr;
     std::shared_ptr<TelEventHandler> cellularDataHandler_;
     sptr<NetManagerStandard::NetLinkInfo> netLinkInfo_;
     sptr<NetManagerStandard::NetSupplierInfo> netSupplierInfo_;
 
 private:
-    void SetCurrentState(const sptr<State> &&state);
+    void SetCurrentState(std::shared_ptr<State> state);
     void SetCid(const int32_t cid);
     void DoConnect(const DataConnectionParams &connectionParams);
     void FreeConnection(const DataDisconnectParams &params);
@@ -123,7 +124,7 @@ private:
     uint32_t upBandwidth_ = 0;
     uint32_t downBandwidth_ = 0;
     std::string tcpBuffer_;
-    int32_t connectId_ = 0;
+    std::atomic<int32_t> connectId_{0};
     int32_t cause_ = 0;
     std::string ipType_ = "";
     int64_t startTimeConnectTimeoutTask_ = 0;

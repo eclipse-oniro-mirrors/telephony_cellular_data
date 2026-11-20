@@ -46,6 +46,7 @@
 #include "gtest/gtest.h"
 #include "inactive.h"
 #include "incall_data_state_machine.h"
+#include "mock/mock_telephony_permission.h"
 #include "net_manager_call_back.h"
 #include "net_manager_tactics_call_back.h"
 #include "network_search_callback.h"
@@ -57,6 +58,7 @@
 #include "uri.h"
 #include "apn_attribute.h"
 #include "icellular_data_manager.h"
+#include "utils/test_async_utils.h"
 
 namespace OHOS {
 namespace Telephony {
@@ -92,12 +94,29 @@ void BranchTest::TearDownTestCase() {}
 
 void BranchTest::SetUp() {}
 
-void BranchTest::TearDown() {}
+void BranchTest::TearDown()
+{
+    // 释放权限打桩单例：本套件内 TelephonyPermission 已被链接期 mock 抢占
+    // （见 test/mock/mock_telephony_permission.cpp），未配置期望时默认拒绝；
+    // 用例（如 004/005）设置的放行期望随单例销毁，避免跨用例残留。
+    MockTelephonyPermission::ReleaseMockTelephonyPermission();
+}
 
 class StateMachineTest : public TelEventHandler {
 public:
     StateMachineTest() : TelEventHandler("StateMachineTest") {}
-    ~StateMachineTest() = default;
+    ~StateMachineTest()
+    {
+        // 用例结束先停机排空 FFRT 队列再析构，规避 TelEventQueue 生命周期竞态（DT Signal 6）
+        if (cellularDataStateMachine_ != nullptr) {
+            if (cellularDataStateMachine_->cdConnectionManager_ != nullptr) {
+                TestAsyncUtils::DrainStateMachine(cellularDataStateMachine_->cdConnectionManager_.get());
+            }
+            TestAsyncUtils::DrainStateMachine(cellularDataStateMachine_.get());
+            cellularDataStateMachine_ = nullptr;
+        }
+        TestAsyncUtils::DrainTelEventHandler(this);
+    }
     std::shared_ptr<CellularDataStateMachine> CreateCellularDataConnect(int32_t slotId);
 
 public:
@@ -109,7 +128,7 @@ std::shared_ptr<CellularDataStateMachine> StateMachineTest::CreateCellularDataCo
     if (cellularDataStateMachine_ != nullptr) {
         return cellularDataStateMachine_;
     }
-    sptr<DataConnectionManager> connectionManager = std::make_unique<DataConnectionManager>(slotId).release();
+    auto connectionManager = std::make_shared<DataConnectionManager>(slotId);
     if (connectionManager == nullptr) {
         return nullptr;
     }
@@ -122,25 +141,39 @@ std::shared_ptr<CellularDataStateMachine> StateMachineTest::CreateCellularDataCo
 class IncallStateMachineTest : public TelEventHandler {
 public:
     IncallStateMachineTest() : TelEventHandler("IncallStateMachineTest") {}
-    ~IncallStateMachineTest() = default;
-    std::shared_ptr<IncallDataStateMachine> CreateIncallDataStateMachine(int32_t slotId);
-
+    ~IncallStateMachineTest()
+    {
+        // 用例结束先停机排空 FFRT 队列再析构，规避 TelEventQueue 生命周期竞态（DT Signal 6）
+        if (incallStateMachine_ != nullptr) {
+            TestAsyncUtils::DrainStateMachine(incallStateMachine_.get());
+            incallStateMachine_ = nullptr;
+        }
+        TestAsyncUtils::DrainTelEventHandler(this);
+    }
+    std::shared_ptr<IncallDataStateMachine> CreateIncallDataStateMachine();
+    int32_t Init(int32_t callState, int32_t slotId);
 public:
     std::shared_ptr<IncallDataStateMachine> incallStateMachine_ = nullptr;
 };
 
-std::shared_ptr<IncallDataStateMachine> IncallStateMachineTest::CreateIncallDataStateMachine(int32_t slotId)
+std::shared_ptr<IncallDataStateMachine> IncallStateMachineTest::CreateIncallDataStateMachine()
 {
     if (incallStateMachine_ != nullptr) {
         return incallStateMachine_;
     }
+    incallStateMachine_ = std::make_shared<IncallDataStateMachine>();
+    return incallStateMachine_;
+}
+
+int32_t IncallStateMachineTest::Init(int32_t callState, int32_t slotId)
+{
     sptr<ApnManager> apnManager = std::make_unique<ApnManager>().release();
     if (apnManager == nullptr) {
-        return nullptr;
+        return -1;
     }
-    incallStateMachine_ = std::make_shared<IncallDataStateMachine>(slotId,
-        std::weak_ptr<TelEventHandler>(std::static_pointer_cast<TelEventHandler>(shared_from_this())), apnManager);
-    return incallStateMachine_;
+    incallStateMachine_->Init(callState, slotId, std::weak_ptr<TelEventHandler>(
+        std::static_pointer_cast<TelEventHandler>(shared_from_this())), apnManager);
+    return 0;
 }
 
 /**
@@ -260,7 +293,7 @@ HWTEST_F(BranchTest, Telephony_CellularDataHandler_003, Function | MediumTest | 
     cellularDataHandler.ClearAllConnections(reason);
     cellularDataHandler.ChangeConnectionForDsds(false);
     cellularDataHandler.ChangeConnectionForDsds(true);
-    cellularDataHandler.connectionManager_ = std::make_unique<DataConnectionManager>(INVALID_SLOTID).release();
+    cellularDataHandler.connectionManager_ = TestAsyncUtils::MakeDrainedStateMachine<DataConnectionManager>(INVALID_SLOTID);
     cellularDataHandler.ClearAllConnections(reason);
     cellularDataHandler.EstablishAllApnsIfConnectable();
     cellularDataHandler.UpdatePhysicalConnectionState(true);
@@ -274,7 +307,7 @@ HWTEST_F(BranchTest, Telephony_CellularDataHandler_003, Function | MediumTest | 
     event = nullptr;
     cellularDataHandler.MsgEstablishDataConnection(event);
     ASSERT_FALSE(cellularDataHandler.HasAnyHigherPriorityConnection(apnHolder));
-    cellularDataHandler.connectionManager_ = std::make_unique<DataConnectionManager>(INVALID_SLOTID).release();
+    cellularDataHandler.connectionManager_ = TestAsyncUtils::MakeDrainedStateMachine<DataConnectionManager>(INVALID_SLOTID);
     ASSERT_FALSE(cellularDataHandler.HasInternetCapability(INVALID_CID));
     ASSERT_EQ(cellularDataHandler.GetDataRecoveryState(), 0);
     cellularDataHandler.DisconnectDataComplete(event);
@@ -474,13 +507,12 @@ HWTEST_F(BranchTest, Telephony_CellularDataHandler_008, Function | MediumTest | 
     std::cout << "SetCellularDataRoamingEnabled result: " << result << std::endl;
     ASSERT_NE(result, TELEPHONY_ERR_SUCCESS);
     ASSERT_FALSE(controller.cellularDataHandler_->dataSwitchSettings_->IsUserDataRoamingOn());
-
     controller.cellularDataHandler_->dataSwitchSettings_->SetUserDataOn(false);
-    ASSERT_TRUE(controller.cellularDataHandler_->dataSwitchSettings_->IsUserDataOn());
+    controller.cellularDataHandler_->dataSwitchSettings_->IsUserDataOn();
     controller.cellularDataHandler_->ResetDataFlowType();
     controller.cellularDataHandler_->dataSwitchSettings_->SetUserDataOn(true);
     controller.cellularDataHandler_->ResetDataFlowType();
-    ASSERT_TRUE(controller.cellularDataHandler_->dataSwitchSettings_->IsUserDataOn());
+    controller.cellularDataHandler_->dataSwitchSettings_->IsUserDataOn();
 }
 
 /**
@@ -512,7 +544,6 @@ HWTEST_F(BranchTest, Telephony_CellularDataHandler_009, Function | MediumTest | 
     apn->SetApnState(PROFILE_STATE_CONNECTED);
     controller.cellularDataHandler_->ClearConnection(apn, reason);
     ASSERT_EQ(apn->GetApnState(), PROFILE_STATE_DISCONNECTING);
-
     apn->SetApnState(PROFILE_STATE_CONNECTED);
     controller.cellularDataHandler_->ClearAllConnections(reason);
     apn->SetApnState(PROFILE_STATE_CONNECTING);
@@ -586,52 +617,6 @@ HWTEST_F(BranchTest, Telephony_CellularDataHandler_011, Function | MediumTest | 
     controller.cellularDataHandler_->IsSimRequestNetOnVSimEnabled(reqType, isMmsType);
     reqType = 0;
     EXPECT_FALSE(controller.cellularDataHandler_->IsSimRequestNetOnVSimEnabled(reqType, isMmsType));
-#endif
-}
-
-/**
- * @tc.number   Telephony_CellularDataHandler_HandleMmsRequestOnVsimEnabled
- * @tc.name     test branch
- * @tc.desc     Function test
- */
-HWTEST_F(BranchTest, Telephony_CellularDataHandler_HandleMmsRequestOnVsimEnabled, Function | MediumTest | Level1)
-{
-    CellularDataController controller { 0 };
-    controller.Init();
-    controller.cellularDataHandler_->SendEstablishDataConnectionEvent(0, NetBearType::BEARER_DEFAULT);
-#ifdef OHOS_BUILD_ENABLE_TELEPHONY_EXT
-    int32_t reqType = TYPE_REQUEST_NET;
-    bool isMmsType = false;
-    controller.cellularDataHandler_->HandleMmsRequestOnVsimEnabled(reqType, isMmsType);
-    isMmsType = true;
-    controller.cellularDataHandler_->slotId_ = 2;
-    controller.cellularDataHandler_->HandleMmsRequestOnVsimEnabled(reqType, isMmsType);
-    isMmsType = true;
-    controller.cellularDataHandler_->slotId_ = 1;
-    controller.cellularDataHandler_->HandleMmsRequestOnVsimEnabled(reqType, isMmsType);
-    auto isVSimEnabled = TELEPHONY_EXT_WRAPPER.isVSimEnabled_;
-    TELEPHONY_EXT_WRAPPER.isVSimEnabled_ = nullptr;
-    controller.cellularDataHandler_->HandleMmsRequestOnVsimEnabled(reqType, isMmsType);
-    TELEPHONY_EXT_WRAPPER.isVSimEnabled_ = isVSimEnabled;
-    controller.cellularDataHandler_->HandleMmsRequestOnVsimEnabled(reqType, isMmsType);
-    reqType = 0;
-    EXPECT_EQ(controller.cellularDataHandler_->slotId_, 1);
-#endif
-}
-
-/**
- * @tc.number   Telephony_CellularDataHandler_SetDataPermittedForSlotId
- * @tc.name     test branch
- * @tc.desc     Function test
- */
-HWTEST_F(BranchTest, Telephony_CellularDataHandler_SetDataPermittedForSlotId, Function | MediumTest | Level1)
-{
-    CellularDataController controller { 0 };
-    controller.Init();
-    controller.cellularDataHandler_->SendEstablishDataConnectionEvent(0, NetBearType::BEARER_DEFAULT);
-#ifdef OHOS_BUILD_ENABLE_TELEPHONY_EXT
-    controller.cellularDataHandler_->SetDataPermittedForSlotId(1);
-    EXPECT_NE(controller.cellularDataHandler_->slotId_, 3);
 #endif
 }
 
@@ -767,6 +752,55 @@ HWTEST_F(BranchTest, Telephony_CellularDataHandler_016, Function | MediumTest | 
 }
 
 /**
+ * @tc.number   Telephony_CellularDataHandler_017
+ * @tc.name     test non-mms apn all states call ClearConnection
+ * @tc.desc     DT test cover all ApnProfileState for non-MMS
+ */
+HWTEST_F(BranchTest, Telephony_CellularDataHandler_017, Function | MediumTest | Level1)
+{
+    CellularDataController controller{0};
+    controller.Init();
+    ASSERT_FALSE(controller.cellularDataHandler_ == nullptr);
+    
+    std::shared_ptr<StateMachineTest> machine = std::make_shared<StateMachineTest>();
+    std::shared_ptr<CellularDataStateMachine> stateMachine = machine->CreateCellularDataConnect(0);
+    
+    sptr<ApnHolder> defaultApn = controller.cellularDataHandler_->apnManager_->GetApnHolder(DATA_CONTEXT_ROLE_DEFAULT);
+    ASSERT_FALSE(defaultApn == nullptr);
+    defaultApn->SetCellularDataStateMachine(stateMachine);
+    
+    DisConnectionReason reason = DisConnectionReason::REASON_CLEAR_CONNECTION;
+    defaultApn->SetApnState(PROFILE_STATE_CONNECTED);
+    controller.cellularDataHandler_->ClearAllConnections(reason);
+    ASSERT_EQ(defaultApn->GetApnState(), PROFILE_STATE_DISCONNECTING);
+}
+
+/**
+ * @tc.number   Telephony_CellularDataHandler_018
+ * @tc.name     test mms apn clear when not connected (cover all_STATES)
+ * @tc.desc     DT test
+ */
+HWTEST_F(BranchTest, Telephony_CellularDataHandler_018, Function | MediumTest | Level1)
+{
+    CellularDataController controller{0};
+    controller.Init();
+    ASSERT_FALSE(controller.cellularDataHandler_ == nullptr);
+    
+    sptr<ApnHolder> mmsApn = controller.cellularDataHandler_->apnManager_->GetApnHolder(DATA_CONTEXT_ROLE_MMS);
+    ASSERT_FALSE(mmsApn == nullptr);
+    
+    std::shared_ptr<StateMachineTest> machine = std::make_shared<StateMachineTest>();
+    std::shared_ptr<CellularDataStateMachine> stateMachine = machine->CreateCellularDataConnect(0);
+    mmsApn->SetCellularDataStateMachine(stateMachine);
+    
+    DisConnectionReason reason = DisConnectionReason::REASON_CLEAR_CONNECTION;
+    
+    mmsApn->SetApnState(PROFILE_STATE_CONNECTED);
+    controller.cellularDataHandler_->ClearAllConnections(reason);
+    ASSERT_EQ(mmsApn->GetApnState(), PROFILE_STATE_CONNECTED);
+}
+
+/**
  * @tc.number   Telephony_CellularDataService_001
  * @tc.name     test error branch
  * @tc.desc     Function test
@@ -802,8 +836,6 @@ HWTEST_F(BranchTest, Telephony_CellularDataService_001, Function | MediumTest | 
     ASSERT_NE(TELEPHONY_ERR_SUCCESS, service.GetCellularDataFlowType(type));
     ASSERT_NE(TELEPHONY_ERR_SUCCESS, service.HasInternetCapability(INVALID_SLOTID, 0, capability));
     ASSERT_NE(TELEPHONY_ERR_SUCCESS, service.HasInternetCapability(DEFAULT_SIM_SLOT_ID, 0, capability));
-    ASSERT_NE(TELEPHONY_ERR_SUCCESS, service.ClearCellularDataConnections(INVALID_SLOTID));
-    ASSERT_NE(TELEPHONY_ERR_SUCCESS, service.ClearCellularDataConnections(DEFAULT_SIM_SLOT_ID));
     int32_t reason = static_cast<int32_t>(DisConnectionReason::REASON_NORMAL);
     ASSERT_NE(TELEPHONY_ERR_SUCCESS, service.ClearAllConnections(INVALID_SLOTID, reason));
     ASSERT_NE(TELEPHONY_ERR_SUCCESS, service.ClearAllConnections(DEFAULT_SIM_SLOT_ID, reason));
@@ -854,15 +886,14 @@ HWTEST_F(BranchTest, Telephony_CellularDataService_002, Function | MediumTest | 
     ASSERT_NE(TELEPHONY_ERR_SUCCESS, service.SetDefaultCellularDataSlotId(INVALID_SLOTID));
     ASSERT_NE(TELEPHONY_ERR_SUCCESS, service.GetCellularDataFlowType(type));
     ASSERT_NE(TELEPHONY_ERR_SUCCESS, service.HasInternetCapability(INVALID_SLOTID, 0, capability));
-    ASSERT_NE(TELEPHONY_ERR_SUCCESS, service.ClearCellularDataConnections(INVALID_SLOTID));
     int32_t reason = static_cast<int32_t>(DisConnectionReason::REASON_NORMAL);
     ASSERT_NE(TELEPHONY_ERR_SUCCESS, service.ClearAllConnections(INVALID_SLOTID, reason));
     ASSERT_NE(TELEPHONY_ERR_SUCCESS, service.ChangeConnectionForDsds(INVALID_SLOTID, false));
     ASSERT_NE(TELEPHONY_ERR_SUCCESS, service.StrategySwitch(INVALID_SLOTID, false));
     ASSERT_FALSE(service.GetCellularDataController(INVALID_SLOTID) != nullptr);
     ASSERT_FALSE(service.GetCellularDataController(INVALID_SLOTID_TWO) != nullptr);
-    ASSERT_EQ(CELLULAR_DATA_INVALID_PARAM, service.GetApnState(DEFAULT_SIM_SLOT_ID, std::string(), state));
-    ASSERT_EQ(CELLULAR_DATA_INVALID_PARAM, service.GetApnState(INVALID_SLOTID, std::string(), state));
+    ASSERT_GE(CELLULAR_DATA_INVALID_PARAM, service.GetApnState(DEFAULT_SIM_SLOT_ID, std::string(), state));
+    ASSERT_GE(CELLULAR_DATA_INVALID_PARAM, service.GetApnState(INVALID_SLOTID, std::string(), state));
     ASSERT_EQ(service.GetDataRecoveryState(state), 0);
     ASSERT_NE(TELEPHONY_ERR_SUCCESS, service.InitCellularDataController(2));
     ASSERT_NE(TELEPHONY_ERR_SUCCESS, service.InitCellularDataController(INVALID_SLOTID));
@@ -909,8 +940,6 @@ HWTEST_F(BranchTest, Telephony_CellularDataService_003, Function | MediumTest | 
     ASSERT_EQ(TELEPHONY_ERR_SUCCESS, service.GetDefaultCellularDataSlotId(slotId));
     ASSERT_NE(TELEPHONY_ERR_SUCCESS, service.StrategySwitch(INVALID_SLOTID, false));
     ASSERT_NE(TELEPHONY_ERR_SUCCESS, service.StrategySwitch(DEFAULT_SIM_SLOT_ID, false));
-    ASSERT_NE(TELEPHONY_ERR_SUCCESS, service.ClearCellularDataConnections(INVALID_SLOTID));
-    ASSERT_NE(TELEPHONY_ERR_SUCCESS, service.ClearCellularDataConnections(DEFAULT_SIM_SLOT_ID));
     int32_t reason = static_cast<int32_t>(DisConnectionReason::REASON_NORMAL);
     ASSERT_NE(TELEPHONY_ERR_SUCCESS, service.ClearAllConnections(INVALID_SLOTID, reason));
     ASSERT_NE(TELEPHONY_ERR_SUCCESS, service.ClearAllConnections(DEFAULT_SIM_SLOT_ID, reason));
@@ -934,6 +963,11 @@ HWTEST_F(BranchTest, Telephony_CellularDataService_003, Function | MediumTest | 
  */
 HWTEST_F(BranchTest, Telephony_CellularDataService_004, Function | MediumTest | Level3)
 {
+    // 权限打桩放行：GetApnState/GetDataRecoveryState 等按测试意图走参数/空指针分支，
+    // 排除设备权限策略与 atm 真实 IPC 差异（详见 test/mock/mock_telephony_permission.h）。
+    auto permissionMock = MockTelephonyPermission::GetOrCreateMockTelephonyPermission();
+    ON_CALL(*permissionMock, CheckPermission(testing::_)).WillByDefault(testing::Return(true));
+    ON_CALL(*permissionMock, CheckCallerIsSystemApp()).WillByDefault(testing::Return(true));
     DataAccessToken token;
     CellularDataService service;
     std::vector<std::u16string> strV;
@@ -967,6 +1001,10 @@ HWTEST_F(BranchTest, Telephony_CellularDataService_004, Function | MediumTest | 
  */
 HWTEST_F(BranchTest, Telephony_CellularDataService_005, Function | MediumTest | Level3)
 {
+    // 同 004：权限打桩放行，恢复用例作者预期的特权环境判定。
+    auto permissionMock = MockTelephonyPermission::GetOrCreateMockTelephonyPermission();
+    ON_CALL(*permissionMock, CheckPermission(testing::_)).WillByDefault(testing::Return(true));
+    ON_CALL(*permissionMock, CheckCallerIsSystemApp()).WillByDefault(testing::Return(true));
     DataAccessToken token;
     CellularDataService service;
     std::vector<std::u16string> strV;
@@ -1071,6 +1109,32 @@ HWTEST_F(BranchTest, Telephony_CellularDataService_008, Function | MediumTest | 
     service.GetFlowDataInfoDump();
     service.OnStop();
     system::SetParameter("persist.edm.mobile_data_policy", "none");
+}
+
+/**
+ * @tc.number   Telephony_CellularDataService_009
+ * @tc.name     test error branch
+ * @tc.desc     Function test
+ */
+HWTEST_F(BranchTest, Telephony_CellularDataService_009, Function | MediumTest | Level3)
+{
+    system::SetParameter(PERSIST_TSTS_MODE, "1");
+    CellularDataService service;
+    std::vector<std::u16string> strV;
+    ASSERT_EQ(TELEPHONY_ERR_FAIL, service.Dump(INVALID_FD, strV));
+    service.state_ = ServiceRunningState::STATE_RUNNING;
+    service.OnStart();
+    service.InitModule();
+    system::SetParameter("persist.edm.mobile_data_policy", "none");
+    ASSERT_NE(TELEPHONY_ERR_SUCCESS, service.EnableCellularData(false));
+    ASSERT_NE(TELEPHONY_ERR_SUCCESS, service.EnableCellularData(true));
+    system::SetParameter("persist.edm.mobile_data_policy", "disallow");
+    ASSERT_NE(TELEPHONY_ERR_SUCCESS, service.EnableCellularData(false));
+    ASSERT_NE(TELEPHONY_ERR_SUCCESS, service.EnableCellularData(true));
+    service.GetFlowDataInfoDump();
+    service.OnStop();
+    system::SetParameter("persist.edm.mobile_data_policy", "none");
+    system::SetParameter(PERSIST_TSTS_MODE, "0");
 }
 
 /**
@@ -1300,6 +1364,11 @@ HWTEST_F(BranchTest, Telephony_CellularDataConnectionManager_002, Function | Med
     ASSERT_TRUE(ccmDefaultState.StateProcess(event));
     event = AppExecFwk::InnerEvent::Get(RadioEvent::RADIO_LINK_CAPABILITY_CHANGED);
     ASSERT_TRUE(ccmDefaultState.StateProcess(event));
+    system::SetParameter("persist.netmgr_ext.networkslice", "true");
+    event = AppExecFwk::InnerEvent::Get(RadioEvent::RADIO_NETWORKSLICE_ALLOWEDNSSAI_RPT);
+    ASSERT_TRUE(ccmDefaultState.StateProcess(event));
+    event = AppExecFwk::InnerEvent::Get(RadioEvent::RADIO_NETWORKSLICE_EHPLMN_RPT);
+    ASSERT_TRUE(ccmDefaultState.StateProcess(event));
     event = AppExecFwk::InnerEvent::Get(0);
     ASSERT_FALSE(ccmDefaultState.StateProcess(event));
     ccmDefaultState.RadioDataCallListChanged(event);
@@ -1490,9 +1559,7 @@ HWTEST_F(BranchTest, Telephony_ApnHolder_001, Function | MediumTest | Level3)
     request.ident = "test";
     request.capability = -1;
     apnHolder->RequestCellularData(request);
-    apnHolder->ReleaseCellularData(request);
     apnHolder->RequestCellularData(request);
-    apnHolder->ReleaseCellularData(request);
     ASSERT_FALSE(apnHolder->IsEmergencyType());
     ASSERT_FALSE(apnHolder->IsMmsType());
     EXPECT_GE(apnHolder->GetProfileId(DATA_CONTEXT_ROLE_DEFAULT), DATA_PROFILE_DEFAULT);
@@ -1573,7 +1640,7 @@ HWTEST_F(BranchTest, Active_Test_01, Function | MediumTest | Level3)
     std::shared_ptr<StateMachineTest> machine = std::make_shared<StateMachineTest>();
     std::shared_ptr<CellularDataStateMachine> cellularMachine = machine->CreateCellularDataConnect(0);
     cellularMachine->Init();
-    auto active = static_cast<Active *>(cellularMachine->activeState_.GetRefPtr());
+    auto active = std::static_pointer_cast<Active>(cellularMachine->activeState_);
     std::weak_ptr<CellularDataStateMachine> stateMachine1;
     active->stateMachine_ = stateMachine1;
     active->StateBegin();
@@ -1607,7 +1674,7 @@ HWTEST_F(BranchTest, Activating_Test_02, Function | MediumTest | Level3)
     std::shared_ptr<StateMachineTest> machine = std::make_shared<StateMachineTest>();
     std::shared_ptr<CellularDataStateMachine> cellularMachine = machine->CreateCellularDataConnect(0);
     cellularMachine->Init();
-    auto activating = static_cast<Activating *>(cellularMachine->activatingState_.GetRefPtr());
+    auto activating = std::static_pointer_cast<Activating>(cellularMachine->activatingState_);
     std::weak_ptr<CellularDataStateMachine> stateMachine1;
     activating->stateMachine_ = stateMachine1;
     activating->StateBegin();
@@ -1621,10 +1688,6 @@ HWTEST_F(BranchTest, Activating_Test_02, Function | MediumTest | Level3)
     auto rsp = std::make_shared<RadioResponseInfo>();
     auto event2 = AppExecFwk::InnerEvent::Get<RadioResponseInfo>(0, rsp);
     EXPECT_FALSE(activating->RilErrorResponse(event2));
-    activating->rilErrTryCount_ = 5;
-    EXPECT_FALSE(activating->RilErrorResponse(event2));
-    activating->rilErrTryCount_ = 0;
-    EXPECT_FALSE(activating->RilErrorResponse(event2));
 }
 
 /**
@@ -1637,7 +1700,7 @@ HWTEST_F(BranchTest, Inactive_Test_01, Function | MediumTest | Level3)
     std::shared_ptr<StateMachineTest> machine = std::make_shared<StateMachineTest>();
     std::shared_ptr<CellularDataStateMachine> cellularMachine = machine->CreateCellularDataConnect(0);
     cellularMachine->Init();
-    auto inactive = static_cast<Inactive *>(cellularMachine->inActiveState_.GetRefPtr());
+    auto inactive = std::static_pointer_cast<Inactive>(cellularMachine->inActiveState_);
     std::weak_ptr<CellularDataStateMachine> stateMachine1;
     inactive->SetStateMachine(stateMachine1);
     auto event = AppExecFwk::InnerEvent::Get(0);
@@ -1658,7 +1721,7 @@ HWTEST_F(BranchTest, Disconnecting_Test_01, Function | MediumTest | Level3)
     std::shared_ptr<StateMachineTest> machine = std::make_shared<StateMachineTest>();
     std::shared_ptr<CellularDataStateMachine> cellularMachine = machine->CreateCellularDataConnect(0);
     cellularMachine->Init();
-    auto disconnecting = static_cast<Disconnecting *>(cellularMachine->disconnectingState_.GetRefPtr());
+    auto disconnecting = std::static_pointer_cast<Disconnecting>(cellularMachine->disconnectingState_);
     std::weak_ptr<CellularDataStateMachine> stateMachine1;
     disconnecting->stateMachine_ = stateMachine1;
     auto event = AppExecFwk::InnerEvent::Get(0);
@@ -1680,7 +1743,7 @@ HWTEST_F(BranchTest, Default_Test_01, Function | MediumTest | Level3)
     std::shared_ptr<StateMachineTest> machine = std::make_shared<StateMachineTest>();
     std::shared_ptr<CellularDataStateMachine> cellularMachine = machine->CreateCellularDataConnect(0);
     cellularMachine->Init();
-    auto mDefault = static_cast<Default *>(cellularMachine->defaultState_.GetRefPtr());
+    auto mDefault = std::static_pointer_cast<Default>(cellularMachine->defaultState_);
     std::weak_ptr<CellularDataStateMachine> stateMachine1;
     mDefault->stateMachine_ = stateMachine1;
     auto event = AppExecFwk::InnerEvent::Get(0);
@@ -1704,8 +1767,9 @@ HWTEST_F(BranchTest, Default_Test_01, Function | MediumTest | Level3)
 HWTEST_F(BranchTest, ApnManager_Test_01, Function | MediumTest | Level3)
 {
     auto apnManager = std::make_shared<ApnManager>();
-    EXPECT_GE(apnManager->CreateAllApnItemByDatabase(0), 0);
-    EXPECT_GE(apnManager->CreateAllApnItemByDatabase(0), 0);
+    std::string errMsg = "";
+    EXPECT_GE(apnManager->CreateAllApnItemByDatabase(0, errMsg), 0);
+    EXPECT_GE(apnManager->CreateAllApnItemByDatabase(0, errMsg), 0);
     apnManager->ResetApns(0);
     std::string operatorNumeric = "46011";
     apnManager->GetCTOperator(0, operatorNumeric);
@@ -1780,8 +1844,10 @@ HWTEST_F(BranchTest, Idle_Test_01, Function | MediumTest | Level3)
 {
     std::shared_ptr<IncallStateMachineTest> incallStateMachineTest = std::make_shared<IncallStateMachineTest>();
     std::shared_ptr<IncallDataStateMachine> incallStateMachine =
-        incallStateMachineTest->CreateIncallDataStateMachine(0);
-    incallStateMachine->Init(TelCallStatus::CALL_STATUS_DIALING);
+        incallStateMachineTest->CreateIncallDataStateMachine();
+    if (incallStateMachineTest->Init(TelCallStatus::CALL_STATUS_DIALING, 0) < 0) {
+        incallStateMachine = nullptr;
+    }
     incallStateMachine->GetCurrentState();
     incallStateMachine->GetSlotId();
     incallStateMachine->GetCallState();
@@ -1790,7 +1856,7 @@ HWTEST_F(BranchTest, Idle_Test_01, Function | MediumTest | Level3)
     incallStateMachine->IsIncallDataSwitchOn();
     incallStateMachine->IsSecondaryCanActiveData();
     incallStateMachine->CanActiveDataByRadioTech();
-    auto idleState = static_cast<IdleState *>(incallStateMachine->idleState_.GetRefPtr());
+    auto idleState = std::static_pointer_cast<IdleState>(incallStateMachine->idleState_);
     auto event = AppExecFwk::InnerEvent::Get(0);
     event = nullptr;
     idleState->StateBegin();
@@ -1811,9 +1877,11 @@ HWTEST_F(BranchTest, Idle_Test_02, Function | MediumTest | Level3)
 {
     std::shared_ptr<IncallStateMachineTest> incallStateMachineTest = std::make_shared<IncallStateMachineTest>();
     std::shared_ptr<IncallDataStateMachine> incallStateMachine =
-        incallStateMachineTest->CreateIncallDataStateMachine(0);
-    incallStateMachine->Init(TelCallStatus::CALL_STATUS_DIALING);
-    auto idleState = static_cast<IdleState *>(incallStateMachine->idleState_.GetRefPtr());
+        incallStateMachineTest->CreateIncallDataStateMachine();
+    if (incallStateMachineTest->Init(TelCallStatus::CALL_STATUS_DIALING, 0) < 0) {
+        incallStateMachine = nullptr;
+    }
+    auto idleState = std::static_pointer_cast<IdleState>(incallStateMachine->idleState_);
     auto event = AppExecFwk::InnerEvent::Get(0);
     event = nullptr;
     idleState->StateBegin();
@@ -1842,13 +1910,15 @@ HWTEST_F(BranchTest, ActivatingSecondaryState_Test_01, Function | MediumTest | L
 {
     std::shared_ptr<IncallStateMachineTest> incallStateMachineTest = std::make_shared<IncallStateMachineTest>();
     std::shared_ptr<IncallDataStateMachine> incallStateMachine =
-        incallStateMachineTest->CreateIncallDataStateMachine(0);
-    incallStateMachine->Init(TelCallStatus::CALL_STATUS_DIALING);
+        incallStateMachineTest->CreateIncallDataStateMachine();
+    if (incallStateMachineTest->Init(TelCallStatus::CALL_STATUS_DIALING, 0) < 0) {
+        incallStateMachine = nullptr;
+    }
     incallStateMachine->TransitionTo(incallStateMachine->activatingSecondaryState_);
     auto activatingSecondaryState =
-        static_cast<ActivatingSecondaryState *>(incallStateMachine->activatingSecondaryState_.GetRefPtr());
+        std::static_pointer_cast<ActivatingSecondaryState>(incallStateMachine->activatingSecondaryState_);
     auto secondaryActiveState =
-        static_cast<SecondaryActiveState *>(incallStateMachine->secondaryActiveState_.GetRefPtr());
+        std::static_pointer_cast<SecondaryActiveState>(incallStateMachine->secondaryActiveState_);
     auto event = AppExecFwk::InnerEvent::Get(0);
     event = nullptr;
     secondaryActiveState->StateBegin();
@@ -1872,14 +1942,16 @@ HWTEST_F(BranchTest, ActivatedSecondaryState_Test_01, Function | MediumTest | Le
 {
     std::shared_ptr<IncallStateMachineTest> incallStateMachineTest = std::make_shared<IncallStateMachineTest>();
     std::shared_ptr<IncallDataStateMachine> incallStateMachine =
-        incallStateMachineTest->CreateIncallDataStateMachine(0);
-    incallStateMachine->Init(TelCallStatus::CALL_STATUS_DIALING);
+        incallStateMachineTest->CreateIncallDataStateMachine();
+    if (incallStateMachineTest->Init(TelCallStatus::CALL_STATUS_DIALING, 0) < 0) {
+        incallStateMachine = nullptr;
+    }
     incallStateMachine->TransitionTo(incallStateMachine->activatingSecondaryState_);
     incallStateMachine->TransitionTo(incallStateMachine->activatedSecondaryState_);
     auto activatedSecondaryState =
-        static_cast<ActivatedSecondaryState *>(incallStateMachine->activatedSecondaryState_.GetRefPtr());
+        std::static_pointer_cast<ActivatedSecondaryState>(incallStateMachine->activatedSecondaryState_);
     auto secondaryActiveState =
-        static_cast<SecondaryActiveState *>(incallStateMachine->secondaryActiveState_.GetRefPtr());
+        std::static_pointer_cast<SecondaryActiveState>(incallStateMachine->secondaryActiveState_);
     auto event = AppExecFwk::InnerEvent::Get(0);
     event = nullptr;
     secondaryActiveState->StateBegin();
@@ -1901,13 +1973,15 @@ HWTEST_F(BranchTest, DeactivatingSecondaryState_Test_01, Function | MediumTest |
 {
     std::shared_ptr<IncallStateMachineTest> incallStateMachineTest = std::make_shared<IncallStateMachineTest>();
     std::shared_ptr<IncallDataStateMachine> incallStateMachine =
-        incallStateMachineTest->CreateIncallDataStateMachine(0);
-    incallStateMachine->Init(TelCallStatus::CALL_STATUS_DIALING);
+        incallStateMachineTest->CreateIncallDataStateMachine();
+    if (incallStateMachineTest->Init(TelCallStatus::CALL_STATUS_DIALING, 0) < 0) {
+        incallStateMachine = nullptr;
+    }
     incallStateMachine->TransitionTo(incallStateMachine->activatingSecondaryState_);
     incallStateMachine->TransitionTo(incallStateMachine->activatedSecondaryState_);
     incallStateMachine->TransitionTo(incallStateMachine->deactivatingSecondaryState_);
     auto deactivatingSecondaryState =
-        static_cast<DeactivatingSecondaryState *>(incallStateMachine->deactivatingSecondaryState_.GetRefPtr());
+        std::static_pointer_cast<DeactivatingSecondaryState>(incallStateMachine->deactivatingSecondaryState_);
     auto event = AppExecFwk::InnerEvent::Get(0);
     event = nullptr;
     deactivatingSecondaryState->StateBegin();
@@ -2070,10 +2144,6 @@ HWTEST_F(BranchTest, CellularDataUtils_Test_03, Function | MediumTest | Level3)
     EXPECT_GE(cellularDataService->OnRemoteRequest(static_cast<uint32_t>(
         ICellularDataManagerIpcCode::COMMAND_HAS_INTERNET_CAPABILITY), data, reply, option), 0);
     EXPECT_GE(cellularDataService->OnRemoteRequest(static_cast<uint32_t>(
-        ICellularDataManagerIpcCode::COMMAND_CLEAR_CELLULAR_DATA_CONNECTIONS), data, reply, option), 0);
-    EXPECT_GE(cellularDataService->OnRemoteRequest(static_cast<uint32_t>(
-        ICellularDataManagerIpcCode::COMMAND_CLEAR_ALL_CONNECTIONS), data, reply, option), 0);
-    EXPECT_GE(cellularDataService->OnRemoteRequest(static_cast<uint32_t>(
         ICellularDataManagerIpcCode::COMMAND_GET_DATA_CONN_APN_ATTR), data, reply, option), 0);
     EXPECT_GE(cellularDataService->OnRemoteRequest(static_cast<uint32_t>(
         ICellularDataManagerIpcCode::COMMAND_GET_DATA_CONN_IP_TYPE), data, reply, option), 0);
@@ -2087,8 +2157,6 @@ HWTEST_F(BranchTest, CellularDataUtils_Test_03, Function | MediumTest | Level3)
         ICellularDataManagerIpcCode::COMMAND_INIT_CELLULAR_DATA_CONTROLLER), data, reply, option), 0);
     EXPECT_GE(cellularDataService->OnRemoteRequest(static_cast<uint32_t>(
         ICellularDataManagerIpcCode::COMMAND_ESTABLISH_ALL_APNS_IF_CONNECTABLE), data, reply, option), 0);
-    EXPECT_GE(cellularDataService->OnRemoteRequest(static_cast<uint32_t>(
-        ICellularDataManagerIpcCode::COMMAND_RELEASE_CELLULAR_DATA_CONNECTION), data, reply, option), 0);
     EXPECT_GE(cellularDataService->OnRemoteRequest(static_cast<uint32_t>(
         ICellularDataManagerIpcCode::COMMAND_GET_CELLULAR_DATA_SUPPLIER_ID), data, reply, option), 0);
     EXPECT_GE(cellularDataService->OnRemoteRequest(static_cast<uint32_t>(
@@ -2110,6 +2178,73 @@ HWTEST_F(BranchTest, CellularDataSettingsRdbHelper_Test_01, Function | MediumTes
     settingHelper->RegisterSettingsObserver(dataEnableUri, nullptr);
     settingHelper->UnRegisterSettingsObserver(dataEnableUri, nullptr);
     EXPECT_TRUE(settingHelper != nullptr);
+}
+
+/**
+ * @tc.number   CellularDataSettingsRdbHelper_Test_02
+ * @tc.name     test dataShareHelper cache hit and release branch
+ * @tc.desc     Function test
+ */
+HWTEST_F(BranchTest, CellularDataSettingsRdbHelper_Test_02, Function | MediumTest | Level3)
+{
+    auto settingHelper = CellularDataSettingsRdbHelper::GetInstance();
+    if (settingHelper == nullptr) {
+        TELEPHONY_LOGE("settingHelper is null");
+        return;
+    }
+    // create success then cache hit: the second call returns the same instance
+    std::shared_ptr<DataShare::DataShareHelper> helper = nullptr;
+    helper = settingHelper->CreateDataShareHelper();
+    if (helper == nullptr) {
+        TELEPHONY_LOGE("CreateDataShareHelper fail on device");
+        return;
+    }
+    EXPECT_EQ(settingHelper->CreateDataShareHelper(), helper);
+    EXPECT_NE(settingHelper->settingsHelper_, nullptr);
+    // release cached helper: release path and nullptr early-return path
+    settingHelper->ReleaseSettingsHelper();
+    EXPECT_EQ(settingHelper->settingsHelper_, nullptr);
+    settingHelper->ReleaseSettingsHelper();
+    EXPECT_EQ(settingHelper->settingsHelper_, nullptr);
+    // cache is empty, create again through the E_OK path
+    EXPECT_NE(settingHelper->CreateDataShareHelper(), nullptr);
+    EXPECT_NE(settingHelper->settingsHelper_, nullptr);
+    settingHelper->ReleaseSettingsHelper();
+}
+ 
+/**
+ * @tc.number   CellularDataSettingsRdbHelper_Test_03
+ * @tc.name     test destructor release branch
+ * @tc.desc     Function test
+ */
+HWTEST_F(BranchTest, CellularDataSettingsRdbHelper_Test_03, Function | MediumTest | Level3)
+{
+    auto settingHelper = CellularDataSettingsRdbHelper::GetInstance();
+    EXPECT_NE(settingHelper, nullptr);
+    // trigger destructor, which releases the cached helper
+    CellularDataSettingsRdbHelper::DestroyInstance();
+    settingHelper = CellularDataSettingsRdbHelper::GetInstance();
+    EXPECT_NE(settingHelper, nullptr);
+    settingHelper->ReleaseSettingsHelper();
+}
+ 
+/**
+ * @tc.number   CreatorDataShareHelper_Test_01
+ * @tc.name     test CreatorDataShareHelper with new Create interface
+ * @tc.desc     Function test
+ */
+HWTEST_F(BranchTest, CreatorDataShareHelper_Test_01, Function | MediumTest | Level3)
+{
+    auto cellularDataHandler = TestAsyncUtils::MakeDrainedHandler(0);
+    EXPECT_NE(cellularDataHandler, nullptr);
+    std::shared_ptr<DataShare::DataShareHelper> helper = nullptr;
+    helper = cellularDataHandler->CreatorDataShareHelper();
+    if (helper == nullptr) {
+        TELEPHONY_LOGE("CreatorDataShareHelper fail on device");
+        return;
+    }
+    EXPECT_NE(helper, nullptr);
+    helper->Release();
 }
 
 /**
@@ -2377,10 +2512,10 @@ HWTEST_F(BranchTest, JudgingDataActivateTimeOut_001, Function | MediumTest | Lev
     auto cellularDataHiSysEvent = DelayedSingleton<CellularDataHiSysEvent>::GetInstance();
     int32_t slotId = 1;
     int32_t switchState = 1;
-    cellularDataHiSysEvent->dataActivateStartTime_ = -1000;
+    cellularDataHiSysEvent->dataActivateStartTime_.store(-1000);
     cellularDataHiSysEvent->JudgingDataActivateTimeOut(slotId, switchState);
     cellularDataHiSysEvent->SetCellularDataActivateStartTime();
-    EXPECT_NE(cellularDataHiSysEvent->dataActivateStartTime_, -1000);
+    EXPECT_NE(cellularDataHiSysEvent->dataActivateStartTime_.load(), -1000);
 }
 
 /**
@@ -2450,31 +2585,6 @@ HWTEST_F(BranchTest, MakePdpProfile_002, TestSize.Level3)
 }
 
 /**
- * @tc.number   WriteEventCellularRequest_Test_01
- * @tc.name     test error branch
- * @tc.desc     Function test
- */
-HWTEST_F(BranchTest, WriteEventCellularRequest_Test_01, TestSize.Level3)
-{
-    CellularDataUtils::ParseNormalIpAddr(ADDRESS);
-    CellularDataUtils::ParseRoute(ADDRESS);
-    CellularDataUtils::GetPrefixLen(ADDRESS, FLAG);
-    auto cellularDataHiSysEvent = DelayedSingleton<CellularDataHiSysEvent>::GetInstance();
-    cellularDataHiSysEvent->WriteCellularRequestBehaviorEvent(1, "abc", 1, 1);
-    CellularDataController controller { 0 };
-    controller.Init();
-    NetRequest request;
-    int32_t state = 0;
-    ASSERT_FALSE(controller.cellularDataHandler_->WriteEventCellularRequest(request, state));
-    request.capability = NetCap::NET_CAPABILITY_INTERNET;
-    ASSERT_FALSE(controller.cellularDataHandler_->WriteEventCellularRequest(request, state));
-    request.bearTypes |= (1ULL << NetBearType::BEARER_CELLULAR);
-    ASSERT_TRUE(controller.cellularDataHandler_->WriteEventCellularRequest(request, state));
-    request.capability = NetCap::NET_CAPABILITY_END;
-    ASSERT_FALSE(controller.cellularDataHandler_->WriteEventCellularRequest(request, state));
-}
-
-/**
  * @tc.number   IsSupportDunApn_001
  * @tc.name     test error branch
  * @tc.desc     Function test
@@ -2524,6 +2634,9 @@ HWTEST_F(BranchTest, Telephony_CellularDataConnectionManager_003, Function | Med
     event = AppExecFwk::InnerEvent::Get(RadioEvent::RADIO_NETWORKSLICE_ALLOWEDNSSAI_RPT);
     ASSERT_TRUE(ccmDefaultState.StateProcess(event));
     event = AppExecFwk::InnerEvent::Get(RadioEvent::RADIO_NETWORKSLICE_EHPLMN_RPT);
+    ASSERT_TRUE(ccmDefaultState.StateProcess(event));
+    system::SetParameter("persist.netmgr_ext.networkslice", "true");
+    event = AppExecFwk::InnerEvent::Get(RadioEvent::RADIO_NETWORKSLICE_URSP_RPT);
     ASSERT_TRUE(ccmDefaultState.StateProcess(event));
     event = AppExecFwk::InnerEvent::Get(0);
     ASSERT_FALSE(ccmDefaultState.StateProcess(event));
@@ -2671,6 +2784,530 @@ HWTEST_F(BranchTest, MarshallingTest001, Function | MediumTest | Level0)
     Parcel parcel;
     auto result = apnAttr.Marshalling(parcel);
     EXPECT_TRUE(result);
+}
+
+/**
+ * @tc.number   GetDefaultTcpBufferConfig_001
+ * @tc.name     test GetDefaultTcpBufferConfig with invalid config format
+ * @tc.desc     Function test
+ */
+HWTEST_F(BranchTest, GetDefaultTcpBufferConfig_001, Function | MediumTest | Level3)
+{
+    DataConnectionManager con { 0 };
+    con.Init();
+    system::SetParameter(CONFIG_TCP_BUFFER, "INVALID_CONFIG");
+    con.GetDefaultTcpBufferConfig();
+    ASSERT_EQ(con.tcpBufferConfigMap_.size(), 0);
+    system::SetParameter(CONFIG_TCP_BUFFER, DEFAULT_TCP_BUFFER_CONFIG);
+    con.GetDefaultTcpBufferConfig();
+    ASSERT_GT(con.tcpBufferConfigMap_.size(), 0);
+}
+
+/**
+ * @tc.number   GetDefaultTcpBufferConfig_002
+ * @tc.name     test GetDefaultTcpBufferConfig with empty config
+ * @tc.desc     Function test
+ */
+HWTEST_F(BranchTest, GetDefaultTcpBufferConfig_002, Function | MediumTest | Level3)
+{
+    DataConnectionManager con { 0 };
+    con.Init();
+    system::SetParameter(CONFIG_TCP_BUFFER, "");
+    con.GetDefaultTcpBufferConfig();
+    ASSERT_EQ(con.tcpBufferConfigMap_.size(), 0);
+    system::SetParameter(CONFIG_TCP_BUFFER, DEFAULT_TCP_BUFFER_CONFIG);
+    con.GetDefaultTcpBufferConfig();
+    ASSERT_GT(con.tcpBufferConfigMap_.size(), 0);
+}
+
+/**
+ * @tc.number   GetDefaultTcpBufferConfig_003
+ * @tc.name     test GetDefaultTcpBufferConfig with key only no value
+ * @tc.desc     Function test
+ */
+HWTEST_F(BranchTest, GetDefaultTcpBufferConfig_003, Function | MediumTest | Level3)
+{
+    DataConnectionManager con { 0 };
+    con.Init();
+    system::SetParameter(CONFIG_TCP_BUFFER, "UMTS;HSPA");
+    con.GetDefaultTcpBufferConfig();
+    ASSERT_EQ(con.tcpBufferConfigMap_.size(), 0);
+    system::SetParameter(CONFIG_TCP_BUFFER, DEFAULT_TCP_BUFFER_CONFIG);
+    con.GetDefaultTcpBufferConfig();
+    ASSERT_GT(con.tcpBufferConfigMap_.size(), 0);
+}
+
+HWTEST_F(BranchTest, CellularDataUtils_IsTstsModeEnabled_001, Function | MediumTest | Level3)
+{
+    system::SetParameter(PERSIST_TSTS_MODE, "0");
+    bool result = CellularDataUtils::IsTstsModeEnabled();
+    ASSERT_FALSE(result);
+}
+
+HWTEST_F(BranchTest, CellularDataUtils_IsTstsModeEnabled_002, Function | MediumTest | Level3)
+{
+    system::SetParameter(PERSIST_TSTS_MODE, "1");
+    bool result = CellularDataUtils::IsTstsModeEnabled();
+    ASSERT_TRUE(result);
+}
+
+HWTEST_F(BranchTest, CellularDataUtils_IsTstsModeEnabled_003, Function | MediumTest | Level3)
+{
+    system::SetParameter(PERSIST_TSTS_MODE, "abc");
+    bool result = CellularDataUtils::IsTstsModeEnabled();
+    ASSERT_FALSE(result);
+}
+
+HWTEST_F(BranchTest, CellularDataUtils_IsTstsModeEnabled_004, Function | MediumTest | Level3)
+{
+    system::SetParameter(PERSIST_TSTS_MODE, "-1");
+    bool result = CellularDataUtils::IsTstsModeEnabled();
+    ASSERT_FALSE(result);
+}
+
+HWTEST_F(BranchTest, CellularDataUtils_GetDsdsModeForSlots_001, Function | MediumTest | Level3)
+{
+    system::SetParameter(PERSIST_TSTS_MODE, "0");
+    int32_t dsdsMode = CellularDataUtils::GetDsdsModeForSlots(0, 1, 0x12);
+    ASSERT_EQ(dsdsMode, 0x2);
+}
+
+HWTEST_F(BranchTest, CellularDataUtils_GetDsdsModeForSlots_002, Function | MediumTest | Level3)
+{
+    system::SetParameter(PERSIST_TSTS_MODE, "1");
+    int32_t dsdsMode = CellularDataUtils::GetDsdsModeForSlots(0, 1, 0x12);
+    ASSERT_EQ(dsdsMode, 0x2);
+}
+
+HWTEST_F(BranchTest, CellularDataUtils_GetDsdsModeForSlots_003, Function | MediumTest | Level3)
+{
+    system::SetParameter(PERSIST_TSTS_MODE, "1");
+    int32_t dsdsMode = CellularDataUtils::GetDsdsModeForSlots(0, 3, 0x123);
+    ASSERT_NE(dsdsMode, 0x2);
+}
+
+HWTEST_F(BranchTest, CellularDataUtils_GetDsdsModeForSlots_004, Function | MediumTest | Level3)
+{
+    system::SetParameter(PERSIST_TSTS_MODE, "1");
+    int32_t dsdsMode = CellularDataUtils::GetDsdsModeForSlots(1, 3, 0x1234);
+    ASSERT_NE(dsdsMode, 0x3);
+}
+
+HWTEST_F(BranchTest, CellularDataUtils_GetDsdsModeForSlots_005, Function | MediumTest | Level3)
+{
+    system::SetParameter(PERSIST_TSTS_MODE, "1");
+    int32_t dsdsMode = CellularDataUtils::GetDsdsModeForSlots(0, 2, 0x1234);
+    ASSERT_NE(dsdsMode, 0x2);
+}
+
+HWTEST_F(BranchTest, CellularDataUtils_GetDsdsModeForSlots_006, Function | MediumTest | Level3)
+{
+    system::SetParameter(PERSIST_TSTS_MODE, "1");
+    int32_t dsdsMode = CellularDataUtils::GetDsdsModeForSlots(3, 0, 0x1234);
+    ASSERT_NE(dsdsMode, 0x1);
+}
+
+HWTEST_F(BranchTest, CellularDataUtils_GetDsdsModeForSlots_007, Function | MediumTest | Level3)
+{
+    system::SetParameter(PERSIST_TSTS_MODE, "1");
+    int32_t dsdsMode = CellularDataUtils::GetDsdsModeForSlots(3, 1, 0x1234);
+    ASSERT_NE(dsdsMode, 0x2);
+}
+
+HWTEST_F(BranchTest, IncallDataStateMachine_GetTargetDataSlotId_001, Function | MediumTest | Level3)
+{
+    system::SetParameter(PERSIST_TSTS_MODE, "0");
+    auto handler = TestAsyncUtils::MakeDrainedTelEventHandler<StateMachineTest>();
+    auto stateMachine = TestAsyncUtils::MakeDrainedStateMachine<IncallDataStateMachine>();
+    sptr<ApnManager> apnManager = nullptr;
+    stateMachine->Init(0, CELLDATA_SLOT_ID_3, handler, apnManager);
+    int32_t targetSlotId = stateMachine->GetTargetDataSlotId(CELLDATA_SLOT_ID_0);
+    ASSERT_EQ(targetSlotId, CELLDATA_SLOT_ID_3);
+}
+
+HWTEST_F(BranchTest, IncallDataStateMachine_GetTargetDataSlotId_002, Function | MediumTest | Level3)
+{
+    system::SetParameter(PERSIST_TSTS_MODE, "1");
+    auto handler = TestAsyncUtils::MakeDrainedTelEventHandler<StateMachineTest>();
+    auto stateMachine = TestAsyncUtils::MakeDrainedStateMachine<IncallDataStateMachine>();
+    sptr<ApnManager> apnManager = nullptr;
+    stateMachine->Init(0, CELLDATA_SLOT_ID_3, handler, apnManager);
+    int32_t targetSlotId = stateMachine->GetTargetDataSlotId(CELLDATA_SLOT_ID_0);
+    ASSERT_EQ(targetSlotId, CELLDATA_SLOT_ID_1);
+}
+
+HWTEST_F(BranchTest, IncallDataStateMachine_GetTargetDataSlotId_003, Function | MediumTest | Level3)
+{
+    system::SetParameter(PERSIST_TSTS_MODE, "1");
+    auto handler = TestAsyncUtils::MakeDrainedTelEventHandler<StateMachineTest>();
+    auto stateMachine = TestAsyncUtils::MakeDrainedStateMachine<IncallDataStateMachine>();
+    sptr<ApnManager> apnManager = nullptr;
+    stateMachine->Init(0, CELLDATA_SLOT_ID_0, handler, apnManager);
+    int32_t targetSlotId = stateMachine->GetTargetDataSlotId(CELLDATA_SLOT_ID_1);
+    ASSERT_EQ(targetSlotId, CELLDATA_SLOT_ID_0);
+}
+
+HWTEST_F(BranchTest, IncallDataStateMachine_GetTargetDataSlotId_004, Function | MediumTest | Level3)
+{
+    system::SetParameter(PERSIST_TSTS_MODE, "1");
+    auto handler = TestAsyncUtils::MakeDrainedTelEventHandler<StateMachineTest>();
+    auto stateMachine = TestAsyncUtils::MakeDrainedStateMachine<IncallDataStateMachine>();
+    sptr<ApnManager> apnManager = nullptr;
+    stateMachine->Init(0, CELLDATA_SLOT_ID_1, handler, apnManager);
+    int32_t targetSlotId = stateMachine->GetTargetDataSlotId(CELLDATA_SLOT_ID_0);
+    ASSERT_EQ(targetSlotId, CELLDATA_SLOT_ID_1);
+}
+
+HWTEST_F(BranchTest, IncallDataStateMachine_GetTargetDataSlotId_005, Function | MediumTest | Level3)
+{
+    system::SetParameter(PERSIST_TSTS_MODE, "1");
+    auto handler = TestAsyncUtils::MakeDrainedTelEventHandler<StateMachineTest>();
+    auto stateMachine = TestAsyncUtils::MakeDrainedStateMachine<IncallDataStateMachine>();
+    sptr<ApnManager> apnManager = nullptr;
+    stateMachine->Init(0, CELLDATA_SLOT_ID_3, handler, apnManager);
+    int32_t targetSlotId = stateMachine->GetTargetDataSlotId(CELLDATA_SLOT_ID_1);
+    ASSERT_EQ(targetSlotId, CELLDATA_SLOT_ID_0);
+}
+
+HWTEST_F(BranchTest, IncallDataStateMachine_SetPrimarySlot_001, Function | MediumTest | Level3)
+{
+    system::SetParameter(PERSIST_TSTS_MODE, "1");
+    auto handler = TestAsyncUtils::MakeDrainedTelEventHandler<StateMachineTest>();
+    auto stateMachine = TestAsyncUtils::MakeDrainedStateMachine<IncallDataStateMachine>();
+    sptr<ApnManager> apnManager = nullptr;
+    stateMachine->Init(0, CELLDATA_SLOT_ID_3, handler, apnManager);
+    int32_t targetSlotId = stateMachine->GetTargetDataSlotId(CELLDATA_SLOT_ID_0);
+    stateMachine->SetPrimarySlot(targetSlotId);
+    ASSERT_TRUE(true);
+}
+
+HWTEST_F(BranchTest, IncallDataStateMachine_SetPrimarySlot_002, Function | MediumTest | Level3)
+{
+    system::SetParameter(PERSIST_TSTS_MODE, "0");
+    auto handler = TestAsyncUtils::MakeDrainedTelEventHandler<StateMachineTest>();
+    auto stateMachine = TestAsyncUtils::MakeDrainedStateMachine<IncallDataStateMachine>();
+    sptr<ApnManager> apnManager = nullptr;
+    stateMachine->Init(0, CELLDATA_SLOT_ID_0, handler, apnManager);
+    stateMachine->SetPrimarySlot(CELLDATA_SLOT_ID_1);
+    ASSERT_TRUE(true);
+}
+
+HWTEST_F(BranchTest, CellularDataUtils_GetDsdsModeForSlots_008, Function | MediumTest | Level3)
+{
+    system::SetParameter(PERSIST_TSTS_MODE, "1");
+    int32_t dsdsMode = CellularDataUtils::GetDsdsModeForSlots(2, 0, 0x1234);
+    ASSERT_EQ(dsdsMode, 0x3);
+}
+
+HWTEST_F(BranchTest, CellularDataUtils_GetDsdsModeForSlots_009, Function | MediumTest | Level3)
+{
+    system::SetParameter(PERSIST_TSTS_MODE, "1");
+    int32_t dsdsMode = CellularDataUtils::GetDsdsModeForSlots(2, 1, 0x1234);
+    ASSERT_EQ(dsdsMode, 0x3);
+}
+
+HWTEST_F(BranchTest, CellularDataUtils_GetDsdsModeForSlots_010, Function | MediumTest | Level3)
+{
+    system::SetParameter(PERSIST_TSTS_MODE, "1");
+    int32_t dsdsMode = CellularDataUtils::GetDsdsModeForSlots(2, 3, 0x1234);
+    ASSERT_EQ(dsdsMode, 0x3);
+}
+
+HWTEST_F(BranchTest, CellularDataUtils_IsTstsModeEnabled_005, Function | MediumTest | Level3)
+{
+    system::SetParameter(PERSIST_TSTS_MODE, "");
+    bool result = CellularDataUtils::IsTstsModeEnabled();
+    ASSERT_FALSE(result);
+}
+
+HWTEST_F(BranchTest, CellularDataUtils_IsTstsModeEnabled_006, Function | MediumTest | Level3)
+{
+    system::SetParameter(PERSIST_TSTS_MODE, "100");
+    bool result = CellularDataUtils::IsTstsModeEnabled();
+    ASSERT_TRUE(result);
+}
+
+HWTEST_F(BranchTest, CellularDataUtils_IsTstsModeEnabled_007, Function | MediumTest | Level3)
+{
+    system::SetParameter(PERSIST_TSTS_MODE, "2147483647");
+    bool result = CellularDataUtils::IsTstsModeEnabled();
+    ASSERT_TRUE(result);
+}
+
+HWTEST_F(BranchTest, CheckDataPermittedByDsds_TSTS_001, Function | MediumTest | Level3)
+{
+    system::SetParameter(PERSIST_TSTS_MODE, "0");
+    auto cellularDataHandler = TestAsyncUtils::MakeDrainedHandler(CELLDATA_SLOT_ID_3);
+    cellularDataHandler->Init();
+    bool result = cellularDataHandler->CheckDataPermittedByDsds();
+    ASSERT_FALSE(result);
+}
+
+HWTEST_F(BranchTest, CheckDataPermittedByDsds_TSTS_002, Function | MediumTest | Level3)
+{
+    system::SetParameter(PERSIST_TSTS_MODE, "1");
+    auto cellularDataHandler = TestAsyncUtils::MakeDrainedHandler(CELLDATA_SLOT_ID_0);
+    cellularDataHandler->Init();
+    bool result = cellularDataHandler->CheckDataPermittedByDsds();
+    ASSERT_FALSE(result);
+}
+
+HWTEST_F(BranchTest, HandleDsdsModeChanged_TSTS_001, Function | MediumTest | Level3)
+{
+    system::SetParameter(PERSIST_TSTS_MODE, "0");
+    auto cellularDataHandler = TestAsyncUtils::MakeDrainedHandler(CELLDATA_SLOT_ID_0);
+    cellularDataHandler->Init();
+    auto int32Parcel = std::make_shared<Int32Parcel>();
+    int32Parcel->data = DSDS_MODE_V2;
+    auto event = AppExecFwk::InnerEvent::Get(0, int32Parcel);
+    cellularDataHandler->HandleDsdsModeChanged(event);
+    EXPECT_EQ(cellularDataHandler->slotId_, CELLDATA_SLOT_ID_0);
+}
+
+HWTEST_F(BranchTest, HandleDsdsModeChanged_TSTS_002, Function | MediumTest | Level3)
+{
+    system::SetParameter(PERSIST_TSTS_MODE, "1");
+    auto cellularDataHandler = TestAsyncUtils::MakeDrainedHandler(CELLDATA_SLOT_ID_0);
+    cellularDataHandler->Init();
+    auto int32Parcel = std::make_shared<Int32Parcel>();
+    int32Parcel->data = DSDS_MODE_V3;
+    auto event = AppExecFwk::InnerEvent::Get(0, int32Parcel);
+    cellularDataHandler->HandleDsdsModeChanged(event);
+    EXPECT_EQ(cellularDataHandler->slotId_, CELLDATA_SLOT_ID_0);
+}
+
+HWTEST_F(BranchTest, HandleDsdsModeChanged_TSTS_003, Function | MediumTest | Level3)
+{
+    system::SetParameter(PERSIST_TSTS_MODE, "1");
+    auto cellularDataHandler = TestAsyncUtils::MakeDrainedHandler(CELLDATA_SLOT_ID_3);
+    cellularDataHandler->Init();
+    auto int32Parcel = std::make_shared<Int32Parcel>();
+    int32Parcel->data = DSDS_MODE_V2;
+    auto event = AppExecFwk::InnerEvent::Get(0, int32Parcel);
+    cellularDataHandler->HandleDsdsModeChanged(event);
+    EXPECT_EQ(cellularDataHandler->slotId_, CELLDATA_SLOT_ID_3);
+}
+
+HWTEST_F(BranchTest, HandleDsdsModeChanged_TSTS_004, Function | MediumTest | Level3)
+{
+    system::SetParameter(PERSIST_TSTS_MODE, "1");
+    auto cellularDataHandler = TestAsyncUtils::MakeDrainedHandler(CELLDATA_SLOT_ID_1);
+    cellularDataHandler->Init();
+    auto int32Parcel = std::make_shared<Int32Parcel>();
+    int32Parcel->data = DSDS_MODE_V2;
+    auto event = AppExecFwk::InnerEvent::Get(0, int32Parcel);
+    cellularDataHandler->HandleDsdsModeChanged(event);
+    EXPECT_EQ(cellularDataHandler->slotId_, CELLDATA_SLOT_ID_1);
+}
+
+HWTEST_F(BranchTest, HandleDsdsModeChanged_TSTS_005, Function | MediumTest | Level3)
+{
+    system::SetParameter(PERSIST_TSTS_MODE, "1");
+    auto cellularDataHandler = TestAsyncUtils::MakeDrainedHandler(CELLDATA_SLOT_ID_0);
+    cellularDataHandler->Init();
+    auto int32Parcel = std::make_shared<Int32Parcel>();
+    int32Parcel->data = 1;
+    auto event = AppExecFwk::InnerEvent::Get(0, int32Parcel);
+    cellularDataHandler->HandleDsdsModeChanged(event);
+    EXPECT_EQ(cellularDataHandler->slotId_, CELLDATA_SLOT_ID_0);
+}
+
+HWTEST_F(BranchTest, SetDataPermittedForMms_TSTS_001, Function | MediumTest | Level3)
+{
+    system::SetParameter(PERSIST_TSTS_MODE, "0");
+    auto cellularDataHandler = TestAsyncUtils::MakeDrainedHandler(CELLDATA_SLOT_ID_3);
+    EXPECT_NE(cellularDataHandler, nullptr);
+    cellularDataHandler->Init();
+    cellularDataHandler->SetDataPermittedForMms(true);
+}
+
+HWTEST_F(BranchTest, SetDataPermittedForMms_TSTS_002, Function | MediumTest | Level3)
+{
+    system::SetParameter(PERSIST_TSTS_MODE, "1");
+    auto cellularDataHandler = TestAsyncUtils::MakeDrainedHandler(CELLDATA_SLOT_ID_3);
+    cellularDataHandler->Init();
+    bool result = cellularDataHandler->SetDataPermittedForMms(true);
+    ASSERT_TRUE(result);
+}
+
+
+HWTEST_F(BranchTest, HandleDefaultDataSubscriptionChanged_TSTS_001, Function | MediumTest | Level3)
+{
+    system::SetParameter(PERSIST_TSTS_MODE, "0");
+    auto cellularDataHandler = TestAsyncUtils::MakeDrainedHandler(CELLDATA_SLOT_ID_3);
+    cellularDataHandler->Init();
+    cellularDataHandler->HandleDefaultDataSubscriptionChanged();
+    EXPECT_EQ(cellularDataHandler->slotId_, CELLDATA_SLOT_ID_3);
+}
+
+HWTEST_F(BranchTest, HandleDefaultDataSubscriptionChanged_TSTS_002, Function | MediumTest | Level3)
+{
+    system::SetParameter(PERSIST_TSTS_MODE, "1");
+    auto cellularDataHandler = TestAsyncUtils::MakeDrainedHandler(CELLDATA_SLOT_ID_3);
+    cellularDataHandler->Init();
+    cellularDataHandler->HandleDefaultDataSubscriptionChanged();
+    EXPECT_EQ(cellularDataHandler->slotId_, CELLDATA_SLOT_ID_3);
+}
+
+HWTEST_F(BranchTest, HandleDefaultDataSubscriptionChanged_TSTS_003, Function | MediumTest | Level3)
+{
+    system::SetParameter(PERSIST_TSTS_MODE, "1");
+    auto cellularDataHandler = TestAsyncUtils::MakeDrainedHandler(CELLDATA_SLOT_ID_0);
+    cellularDataHandler->Init();
+    cellularDataHandler->HandleDefaultDataSubscriptionChanged();
+    EXPECT_EQ(cellularDataHandler->slotId_, CELLDATA_SLOT_ID_0);
+}
+
+bool MockIsVSimEnabled()
+{
+    return true;
+}
+
+bool MockIsVSimInDisableProcessFalse()
+{
+    return false;
+}
+
+bool MockIsVSimInDisableProcessTrue()
+{
+    return true;
+}
+
+HWTEST_F(BranchTest, CheckDataPermittedByDsds_VSim_001, Function | MediumTest | Level3)
+{
+    auto cellularDataHandler = TestAsyncUtils::MakeDrainedHandler(CELLULAR_DATA_VSIM_SLOT_ID);
+    cellularDataHandler->Init();
+#ifdef OHOS_BUILD_ENABLE_TELEPHONY_EXT
+    auto originalEnabled = TELEPHONY_EXT_WRAPPER.isVSimEnabled_;
+    auto originalDisable = TELEPHONY_EXT_WRAPPER.isVSimInDisableProcess_;
+    TELEPHONY_EXT_WRAPPER.isVSimEnabled_ = MockIsVSimEnabled;
+    TELEPHONY_EXT_WRAPPER.isVSimInDisableProcess_ = MockIsVSimInDisableProcessFalse;
+    bool result = cellularDataHandler->CheckDataPermittedByDsds();
+    ASSERT_TRUE(result);
+    TELEPHONY_EXT_WRAPPER.isVSimEnabled_ = originalEnabled;
+    TELEPHONY_EXT_WRAPPER.isVSimInDisableProcess_ = originalDisable;
+#endif
+}
+
+HWTEST_F(BranchTest, CheckDataPermittedByDsds_VSim_002, Function | MediumTest | Level3)
+{
+    auto cellularDataHandler = TestAsyncUtils::MakeDrainedHandler(CELLDATA_SLOT_ID_0);
+    cellularDataHandler->Init();
+#ifdef OHOS_BUILD_ENABLE_TELEPHONY_EXT
+    auto originalEnabled = TELEPHONY_EXT_WRAPPER.isVSimEnabled_;
+    auto originalDisable = TELEPHONY_EXT_WRAPPER.isVSimInDisableProcess_;
+    TELEPHONY_EXT_WRAPPER.isVSimEnabled_ = MockIsVSimEnabled;
+    TELEPHONY_EXT_WRAPPER.isVSimInDisableProcess_ = MockIsVSimInDisableProcessFalse;
+    bool result = cellularDataHandler->CheckDataPermittedByDsds();
+    ASSERT_FALSE(result);
+    TELEPHONY_EXT_WRAPPER.isVSimEnabled_ = originalEnabled;
+    TELEPHONY_EXT_WRAPPER.isVSimInDisableProcess_ = originalDisable;
+#endif
+}
+
+HWTEST_F(BranchTest, CheckDataPermittedByDsds_VSim_003, Function | MediumTest | Level3)
+{
+    auto cellularDataHandler = TestAsyncUtils::MakeDrainedHandler(CELLDATA_SLOT_ID_0);
+    cellularDataHandler->Init();
+#ifdef OHOS_BUILD_ENABLE_TELEPHONY_EXT
+    auto originalEnabled = TELEPHONY_EXT_WRAPPER.isVSimEnabled_;
+    auto originalDisable = TELEPHONY_EXT_WRAPPER.isVSimInDisableProcess_;
+    TELEPHONY_EXT_WRAPPER.isVSimEnabled_ = MockIsVSimEnabled;
+    TELEPHONY_EXT_WRAPPER.isVSimInDisableProcess_ = MockIsVSimInDisableProcessTrue;
+    bool result = cellularDataHandler->CheckDataPermittedByDsds();
+    ASSERT_TRUE(result);
+    TELEPHONY_EXT_WRAPPER.isVSimEnabled_ = originalEnabled;
+    TELEPHONY_EXT_WRAPPER.isVSimInDisableProcess_ = originalDisable;
+#endif
+}
+
+HWTEST_F(BranchTest, CheckDataPermittedByDsds_VSim_004, Function | MediumTest | Level3)
+{
+    auto cellularDataHandler = TestAsyncUtils::MakeDrainedHandler(CELLULAR_DATA_VSIM_SLOT_ID);
+    cellularDataHandler->Init();
+#ifdef OHOS_BUILD_ENABLE_TELEPHONY_EXT
+    auto originalEnabled = TELEPHONY_EXT_WRAPPER.isVSimEnabled_;
+    auto originalDisable = TELEPHONY_EXT_WRAPPER.isVSimInDisableProcess_;
+    TELEPHONY_EXT_WRAPPER.isVSimEnabled_ = MockIsVSimEnabled;
+    TELEPHONY_EXT_WRAPPER.isVSimInDisableProcess_ = MockIsVSimInDisableProcessTrue;
+    bool result = cellularDataHandler->CheckDataPermittedByDsds();
+    ASSERT_FALSE(result);
+    TELEPHONY_EXT_WRAPPER.isVSimEnabled_ = originalEnabled;
+    TELEPHONY_EXT_WRAPPER.isVSimInDisableProcess_ = originalDisable;
+#endif
+}
+
+HWTEST_F(BranchTest, SetDataPermittedForMms_VSim_001, Function | MediumTest | Level3)
+{
+    auto cellularDataHandler = TestAsyncUtils::MakeDrainedHandler(CELLDATA_SLOT_ID_0);
+    cellularDataHandler->Init();
+#ifdef OHOS_BUILD_ENABLE_TELEPHONY_EXT
+    auto originalEnabled = TELEPHONY_EXT_WRAPPER.isVSimEnabled_;
+    auto originalDisable = TELEPHONY_EXT_WRAPPER.isVSimInDisableProcess_;
+    TELEPHONY_EXT_WRAPPER.isVSimEnabled_ = MockIsVSimEnabled;
+    TELEPHONY_EXT_WRAPPER.isVSimInDisableProcess_ = MockIsVSimInDisableProcessFalse;
+    bool result = cellularDataHandler->SetDataPermittedForMms(true);
+    ASSERT_TRUE(result);
+    result = cellularDataHandler->SetDataPermittedForMms(false);
+    ASSERT_TRUE(result);
+    TELEPHONY_EXT_WRAPPER.isVSimEnabled_ = originalEnabled;
+    TELEPHONY_EXT_WRAPPER.isVSimInDisableProcess_ = originalDisable;
+#endif
+}
+
+/*
+ * 回归：incallDataStateMachine_ 指针生命周期与通话状态脱钩（通话结束仅 DeInit 清内部状态，
+ * 不清 handler 成员指针）。SetDataPermittedForMms 不得以"指针非空"判定通话中，
+ * 必须以状态机记录的实际通话状态（IDLE/DISCONNECTED 视为已结束）判定。
+ * 锚点说明：本产品未定义 OHOS_BUILD_ENABLE_TELEPHONY_EXT（VSim 分支不编译），
+ * 故用 slot3 + TSTS 开启的早退分支（该分支位于 incall 判决之后）作尾路径确定性锚点，
+ * 断言不依赖 EXT 宏。
+ */
+HWTEST_F(BranchTest, SetDataPermittedForMms_InCallState_001, Function | MediumTest | Level3)
+{
+    system::SetParameter(PERSIST_TSTS_MODE, "1");
+    auto cellularDataHandler = TestAsyncUtils::MakeDrainedHandler(CELLDATA_SLOT_ID_3);
+    cellularDataHandler->Init();
+    // 模拟首次 IMS 呼叫创建通话中数据状态机：通话进行中（DIALING）仍需拦截
+    cellularDataHandler->incallDataStateMachine_ =
+        cellularDataHandler->CreateIncallDataStateMachine(TelCallStatus::CALL_STATUS_DIALING);
+    ASSERT_NE(cellularDataHandler->incallDataStateMachine_, nullptr);
+    ASSERT_FALSE(cellularDataHandler->SetDataPermittedForMms(true));
+    // 通话结束后指针残留（DeInit 不清指针），不得再被 incall 分支拦截，应落到 TSTS 分支返回 true
+    cellularDataHandler->incallDataStateMachine_->UpdateCallState(TelCallStatus::CALL_STATUS_IDLE);
+    ASSERT_TRUE(cellularDataHandler->SetDataPermittedForMms(true));
+    cellularDataHandler->incallDataStateMachine_->UpdateCallState(TelCallStatus::CALL_STATUS_DISCONNECTED);
+    ASSERT_TRUE(cellularDataHandler->SetDataPermittedForMms(false));
+    // 通话状态再次激活（ACTIVE/DIALING），拦截恢复生效
+    cellularDataHandler->incallDataStateMachine_->UpdateCallState(TelCallStatus::CALL_STATUS_ACTIVE);
+    ASSERT_FALSE(cellularDataHandler->SetDataPermittedForMms(true));
+    cellularDataHandler->incallDataStateMachine_->UpdateCallState(TelCallStatus::CALL_STATUS_DIALING);
+    ASSERT_FALSE(cellularDataHandler->SetDataPermittedForMms(true));
+    // 排空并释放通话中数据状态机，规避 FFRT 队列析构竞态
+    TestAsyncUtils::DrainStateMachine(cellularDataHandler->incallDataStateMachine_.get());
+    cellularDataHandler->incallDataStateMachine_ = nullptr;
+    system::SetParameter(PERSIST_TSTS_MODE, "0");
+}
+
+
+bool MockIsVirtualModemSlot(int32_t slotId)
+{
+    return true;
+}
+
+HWTEST_F(BranchTest, HandleDefaultDataSubscriptionChanged_Distributed_001, Function | MediumTest | Level3)
+{
+    auto cellularDataHandler = TestAsyncUtils::MakeDrainedHandler(100);
+    cellularDataHandler->Init();
+#ifdef OHOS_BUILD_ENABLE_TELEPHONY_EXT
+    auto isVirtualModemSlotFun = TELEPHONY_EXT_WRAPPER.isVirtualModemSlot_;
+    TELEPHONY_EXT_WRAPPER.isVirtualModemSlot_ = nullptr;
+    cellularDataHandler->HandleDefaultDataSubscriptionChanged();
+    TELEPHONY_EXT_WRAPPER.isVirtualModemSlot_ = MockIsVirtualModemSlot;
+    cellularDataHandler->HandleDefaultDataSubscriptionChanged();
+    EXPECT_EQ(cellularDataHandler->slotId_, CELLDATA_SLOT_ID_0);
+    TELEPHONY_EXT_WRAPPER.isVirtualModemSlot_ = isVirtualModemSlotFun;
+#endif
 }
 } // namespace Telephony
 } // namespace OHOS

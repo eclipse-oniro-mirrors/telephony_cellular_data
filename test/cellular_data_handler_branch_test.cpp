@@ -22,6 +22,7 @@
 #include "core_manager_inner.h"
 #include "mock/mock_sim_manager.h"
 #include "mock/mock_network_search.h"
+#include "utils/test_async_utils.h"
 
 namespace OHOS {
 namespace Telephony {
@@ -66,7 +67,7 @@ public:
 
     void InitCellularDataHandler()
     {
-        cellularDataHandler_ = std::make_shared<CellularDataHandler>(0);
+        cellularDataHandler_ = TestAsyncUtils::MakeDrainedHandler(0);
         cellularDataHandler_->Init();
     }
 
@@ -134,7 +135,7 @@ HWTEST_F(CellularDataHandlerBranchTest, CheckRoamingState_001, Function | Medium
 
 HWTEST_F(CellularDataHandlerBranchTest, IsCellularDataRoamingEnabled_001, Function | MediumTest | Level3)
 {
-    auto cellularDataHandler = std::make_shared<CellularDataHandler>(2);
+    auto cellularDataHandler = TestAsyncUtils::MakeDrainedHandler(2);
 
     EXPECT_EQ(cellularDataHandler->dataSwitchSettings_, nullptr);
     cellularDataHandler->defaultDataRoamingEnable_ = false;
@@ -149,9 +150,8 @@ HWTEST_F(CellularDataHandlerBranchTest, IsCellularDataRoamingEnabled_001, Functi
 
 HWTEST_F(CellularDataHandlerBranchTest, SetDataPermittedForMms_001, Function | MediumTest | Level3)
 {
-    auto cellularDataHandler = std::make_shared<CellularDataHandler>(2);
+    auto cellularDataHandler = TestAsyncUtils::MakeDrainedHandler(2);
 
-    EXPECT_EQ(cellularDataHandler->incallDataStateMachine_, nullptr);
     cellularDataHandler->incallDataStateMachine_ =
         cellularDataHandler->CreateIncallDataStateMachine(CALL_STATUS_DIALING);
     ASSERT_FALSE(cellularDataHandler->SetDataPermittedForMms(false));
@@ -159,7 +159,7 @@ HWTEST_F(CellularDataHandlerBranchTest, SetDataPermittedForMms_001, Function | M
 
 HWTEST_F(CellularDataHandlerBranchTest, CheckApnState_001, Function | MediumTest | Level3)
 {
-    auto cellularDataHandler = std::make_shared<CellularDataHandler>(2);
+    auto cellularDataHandler = TestAsyncUtils::MakeDrainedHandler(2);
     cellularDataHandler->Init();
 
     sptr<ApnHolder> apnHolder = new ApnHolder("mms", 0);
@@ -175,7 +175,7 @@ HWTEST_F(CellularDataHandlerBranchTest, CheckApnState_001, Function | MediumTest
 
 HWTEST_F(CellularDataHandlerBranchTest, EstablishDataConnection_001, Function | MediumTest | Level3)
 {
-    auto cellularDataHandler = std::make_shared<CellularDataHandler>(2);
+    auto cellularDataHandler = TestAsyncUtils::MakeDrainedHandler(2);
     cellularDataHandler->Init();
 
     sptr<ApnHolder> apnHolder = new ApnHolder("mms", 0);
@@ -190,7 +190,7 @@ HWTEST_F(CellularDataHandlerBranchTest, EstablishDataConnection_001, Function | 
 
 HWTEST_F(CellularDataHandlerBranchTest, DisconnectDataComplete_001, Function | MediumTest | Level3)
 {
-    auto cellularDataHandler = std::make_shared<CellularDataHandler>(2);
+    auto cellularDataHandler = TestAsyncUtils::MakeDrainedHandler(2);
     cellularDataHandler->Init();
 
     auto event = AppExecFwk::InnerEvent::Get(0);
@@ -200,14 +200,14 @@ HWTEST_F(CellularDataHandlerBranchTest, DisconnectDataComplete_001, Function | M
 
 HWTEST_F(CellularDataHandlerBranchTest, DisconnectDataComplete_002, Function | MediumTest | Level3)
 {
-    auto cellularDataHandler = std::make_shared<CellularDataHandler>(2);
+    auto cellularDataHandler = TestAsyncUtils::MakeDrainedHandler(2);
     cellularDataHandler->Init();
 
     std::shared_ptr<SetupDataCallResultInfo> resultInfo = std::make_shared<SetupDataCallResultInfo>();
     resultInfo->flag = 2;
     auto event = AppExecFwk::InnerEvent::Get(0, resultInfo);
     sptr<ApnHolder> apnHolder = cellularDataHandler->apnManager_->FindApnHolderById(2);
-    sptr<DataConnectionManager> connectionManager = std::make_unique<DataConnectionManager>(0).release();
+    auto connectionManager = TestAsyncUtils::MakeDrainedStateMachine<DataConnectionManager>(0);
     if (connectionManager == nullptr) {
         return;
     }
@@ -221,7 +221,7 @@ HWTEST_F(CellularDataHandlerBranchTest, DisconnectDataComplete_002, Function | M
 
 HWTEST_F(CellularDataHandlerBranchTest, UpdatePhysicalConnectionState_001, Function | MediumTest | Level3)
 {
-    auto cellularDataHandler = std::make_shared<CellularDataHandler>(2);
+    auto cellularDataHandler = TestAsyncUtils::MakeDrainedHandler(2);
     cellularDataHandler->Init();
 
     cellularDataHandler->physicalConnectionActiveState_ = true;
@@ -243,7 +243,7 @@ HWTEST_F(CellularDataHandlerBranchTest, UpdatePhysicalConnectionState_001, Funct
 
 HWTEST_F(CellularDataHandlerBranchTest, HandleScreenStateChanged_001, Function | MediumTest | Level3)
 {
-    auto cellularDataHandler = std::make_shared<CellularDataHandler>(0);
+    auto cellularDataHandler = TestAsyncUtils::MakeDrainedHandler(0);
     cellularDataHandler->HandleScreenStateChanged(true);
     ASSERT_EQ(cellularDataHandler->connectionManager_, nullptr);
     cellularDataHandler->Init();
@@ -253,7 +253,7 @@ HWTEST_F(CellularDataHandlerBranchTest, HandleScreenStateChanged_001, Function |
 
 HWTEST_F(CellularDataHandlerBranchTest, UpdateCellularDataConnectState_001, Function | MediumTest | Level3)
 {
-    auto cellularDataHandler = std::make_shared<CellularDataHandler>(0);
+    auto cellularDataHandler = TestAsyncUtils::MakeDrainedHandler(0);
     cellularDataHandler->Init();
 
     cellularDataHandler->UpdateCellularDataConnectState("default");
@@ -268,7 +268,7 @@ HWTEST_F(CellularDataHandlerBranchTest, UpdateCellularDataConnectState_001, Func
 
 HWTEST_F(CellularDataHandlerBranchTest, HandleDBSettingIncallChanged_001, Function | MediumTest | Level3)
 {
-    auto cellularDataHandler = std::make_shared<CellularDataHandler>(0);
+    auto cellularDataHandler = TestAsyncUtils::MakeDrainedHandler(0);
     cellularDataHandler->Init();
     cellularDataHandler->HandleImsCallChanged(TelCallStatus::CALL_STATUS_DIALING);
 
@@ -286,10 +286,9 @@ HWTEST_F(CellularDataHandlerBranchTest, HandleDBSettingIncallChanged_001, Functi
 
 HWTEST_F(CellularDataHandlerBranchTest, HandleImsCallChanged, Function | MediumTest | Level3)
 {
-    auto cellularDataHandler = std::make_shared<CellularDataHandler>(0);
+    auto cellularDataHandler = TestAsyncUtils::MakeDrainedHandler(0);
     cellularDataHandler->Init();
 
-    ASSERT_EQ(cellularDataHandler->incallDataStateMachine_, nullptr);
     cellularDataHandler->HandleImsCallChanged(TelCallStatus::CALL_STATUS_DIALING);
     cellularDataHandler->HandleImsCallChanged(TelCallStatus::CALL_STATUS_INCOMING);
     ASSERT_NE(cellularDataHandler->incallDataStateMachine_, nullptr);
@@ -300,7 +299,7 @@ HWTEST_F(CellularDataHandlerBranchTest, HandleImsCallChanged, Function | MediumT
 
 HWTEST_F(CellularDataHandlerBranchTest, ReleaseAllNetworkRequest, Function | MediumTest | Level3)
 {
-    auto cellularDataHandler = std::make_shared<CellularDataHandler>(0);
+    auto cellularDataHandler = TestAsyncUtils::MakeDrainedHandler(0);
     cellularDataHandler->Init();
     cellularDataHandler->ReleaseAllNetworkRequest();
     ASSERT_NE(cellularDataHandler->apnManager_, nullptr);
@@ -359,7 +358,7 @@ HWTEST_F(CellularDataHandlerBranchTest, HandleRecordsChanged, Function | MediumT
 
 HWTEST_F(CellularDataHandlerBranchTest, SetPolicyDataOn, Function | MediumTest | Level3)
 {
-    auto cellularDataHandler = std::make_shared<CellularDataHandler>(0);
+    auto cellularDataHandler = TestAsyncUtils::MakeDrainedHandler(0);
     cellularDataHandler->Init();
 
     cellularDataHandler->dataSwitchSettings_->SetPolicyDataOn(true);
@@ -372,7 +371,7 @@ HWTEST_F(CellularDataHandlerBranchTest, SetPolicyDataOn, Function | MediumTest |
 
 HWTEST_F(CellularDataHandlerBranchTest, ChangeConnectionForDsds, Function | MediumTest | Level3)
 {
-    auto cellularDataHandler = std::make_shared<CellularDataHandler>(0);
+    auto cellularDataHandler = TestAsyncUtils::MakeDrainedHandler(0);
     cellularDataHandler->Init();
 
     cellularDataHandler->ChangeConnectionForDsds(false);
@@ -382,7 +381,7 @@ HWTEST_F(CellularDataHandlerBranchTest, ChangeConnectionForDsds, Function | Medi
 
 HWTEST_F(CellularDataHandlerBranchTest, HandleDBSettingRoamingChanged, Function | MediumTest | Level3)
 {
-    auto cellularDataHandler = std::make_shared<CellularDataHandler>(0);
+    auto cellularDataHandler = TestAsyncUtils::MakeDrainedHandler(0);
     cellularDataHandler->Init();
 
     auto event = AppExecFwk::InnerEvent::Get(0, static_cast<int64_t>(RoamingSwitchCode::CELLULAR_DATA_ROAMING_ENABLED));
@@ -410,9 +409,21 @@ HWTEST_F(CellularDataHandlerBranchTest, UnRegisterDataSettingObserver, Function 
     UnmockManager();
 }
 
+HWTEST_F(CellularDataHandlerBranchTest, HandleSimAccountLoaded, Function | MediumTest | Level3)
+{
+    InitCellularDataHandler();
+    InitMockManager();
+    EXPECT_CALL(*mockSimManager, GetSimId(_)).WillOnce(Return(1));
+    cellularDataHandler_->HandleSimAccountLoaded();
+    EXPECT_CALL(*mockSimManager, GetSimId(_)).WillOnce(Return(-1));
+    cellularDataHandler_->HandleSimAccountLoaded();
+    EXPECT_TRUE(cellularDataHandler_->isSimAccountLoaded_);
+    UnmockManager();
+}
+
 HWTEST_F(CellularDataHandlerBranchTest, CheckForCompatibleDataConnection, Function | MediumTest | Level3)
 {
-    auto cellularDataHandler = std::make_shared<CellularDataHandler>(0);
+    auto cellularDataHandler = TestAsyncUtils::MakeDrainedHandler(0);
     cellularDataHandler->Init();
 
     sptr<ApnHolder> apnHolder = new ApnHolder("dun", 0);
@@ -420,26 +431,15 @@ HWTEST_F(CellularDataHandlerBranchTest, CheckForCompatibleDataConnection, Functi
     ASSERT_EQ(apnHolder->GetApnType(), DATA_CONTEXT_ROLE_DUN);
 }
 
-HWTEST_F(CellularDataHandlerBranchTest, ReleaseCellularDataConnection, Function | MediumTest | Level3)
-{
-    auto cellularDataHandler = std::make_shared<CellularDataHandler>(0);
-
-    cellularDataHandler->ReleaseCellularDataConnection();
-    ASSERT_EQ(cellularDataHandler->apnManager_, nullptr);
-    cellularDataHandler->Init();
-    cellularDataHandler->ReleaseCellularDataConnection();
-    ASSERT_NE(cellularDataHandler->apnManager_, nullptr);
-}
-
 HWTEST_F(CellularDataHandlerBranchTest, CheckCellularDataSlotId, Function | MediumTest | Level3)
 {
-    auto cellularDataHandler = std::make_shared<CellularDataHandler>(2); // 2: vsim slot id
+    auto cellularDataHandler = TestAsyncUtils::MakeDrainedHandler(2); // 2: vsim slot id
     cellularDataHandler->Init();
     sptr<ApnHolder> apnHolder = new ApnHolder(DATA_CONTEXT_ROLE_DEFAULT, 0);
     cellularDataHandler->CheckCellularDataSlotId(apnHolder);
 
     cellularDataHandler.reset();
-    cellularDataHandler = std::make_shared<CellularDataHandler>(0); // 0: sim0 slot id
+    cellularDataHandler = TestAsyncUtils::MakeDrainedHandler(0); // 0: sim0 slot id
     cellularDataHandler->Init();
     apnHolder = new ApnHolder(DATA_CONTEXT_ROLE_MMS, 0);
     cellularDataHandler->CheckCellularDataSlotId(apnHolder);
@@ -448,7 +448,7 @@ HWTEST_F(CellularDataHandlerBranchTest, CheckCellularDataSlotId, Function | Medi
     EXPECT_FALSE(ret);
 
     cellularDataHandler.reset();
-    cellularDataHandler = std::make_shared<CellularDataHandler>(1); // 1: sim1 slot id
+    cellularDataHandler = TestAsyncUtils::MakeDrainedHandler(1); // 1: sim1 slot id
     cellularDataHandler->Init();
     apnHolder = new ApnHolder(DATA_CONTEXT_ROLE_MMS, 0);
     cellularDataHandler->CheckCellularDataSlotId(apnHolder);
@@ -473,11 +473,139 @@ HWTEST_F(CellularDataHandlerBranchTest, ResumeDataPermittedTimerOut_001, Functio
     cellularDataHandler_->ResumeDataPermittedTimerOut(event);
     EXPECT_TRUE(cellularDataHandler_->dataSwitchSettings_->IsInternalDataOn());
 }
+ 
+HWTEST_F(CellularDataHandlerBranchTest, HandleResidentNetworkChanged_002, Function | MediumTest | Level3)
+{
+    InitCellularDataHandler();
+    InitMockManager();
+ 
+    // Test case: event object is nullptr
+    auto event = AppExecFwk::InnerEvent::Get(0);
+    cellularDataHandler_->HandleResidentNetworkChanged(event);
+    ASSERT_FALSE(cellularDataHandler_->isMccChanged_);
+    ASSERT_EQ(cellularDataHandler_->lastMcc_, "");
+ 
+    UnmockManager();
+}
+ 
+HWTEST_F(CellularDataHandlerBranchTest, HandleResidentNetworkChanged_003, Function | MediumTest | Level3)
+{
+    InitCellularDataHandler();
+    InitMockManager();
+ 
+    // Test case: PLMN length is less than 3
+    std::string plmn = "46";
+    auto event = AppExecFwk::InnerEvent::Get(0, std::make_shared<std::string>(plmn));
+    cellularDataHandler_->HandleResidentNetworkChanged(event);
+    ASSERT_FALSE(cellularDataHandler_->isMccChanged_);
+    ASSERT_EQ(cellularDataHandler_->lastMcc_, "");
+ 
+    UnmockManager();
+}
+ 
+HWTEST_F(CellularDataHandlerBranchTest, HandleResidentNetworkChanged_004, Function | MediumTest | Level3)
+{
+    InitCellularDataHandler();
+    InitMockManager();
+ 
+    // Test case: MCC changes from "460" to "454"
+    cellularDataHandler_->lastMcc_ = "460";
+    std::string plmn = "45401";
+    auto event = AppExecFwk::InnerEvent::Get(0, std::make_shared<std::string>(plmn));
+    cellularDataHandler_->HandleResidentNetworkChanged(event);
+    ASSERT_TRUE(cellularDataHandler_->isMccChanged_);
+    ASSERT_EQ(cellularDataHandler_->lastMcc_, "454");
+ 
+    UnmockManager();
+}
+ 
+HWTEST_F(CellularDataHandlerBranchTest, HandleResidentNetworkChanged_005, Function | MediumTest | Level3)
+{
+    InitCellularDataHandler();
+    InitMockManager();
+ 
+    // Test case: MCC changes from abroad to China
+    cellularDataHandler_->lastMcc_ = "454";
+    std::string plmn = "46001";
+    auto event = AppExecFwk::InnerEvent::Get(0, std::make_shared<std::string>(plmn));
+    cellularDataHandler_->HandleResidentNetworkChanged(event);
+    ASSERT_FALSE(cellularDataHandler_->isMccChanged_);
+    ASSERT_EQ(cellularDataHandler_->lastMcc_, "460");
+ 
+    UnmockManager();
+}
+ 
+HWTEST_F(CellularDataHandlerBranchTest, HandleResidentNetworkChanged_006, Function | MediumTest | Level3)
+{
+    InitCellularDataHandler();
+    InitMockManager();
+ 
+    // Test case: Same MCC
+    cellularDataHandler_->lastMcc_ = "460";
+    std::string plmn = "46001";
+    auto event = AppExecFwk::InnerEvent::Get(0, std::make_shared<std::string>(plmn));
+    cellularDataHandler_->HandleResidentNetworkChanged(event);
+    ASSERT_FALSE(cellularDataHandler_->isMccChanged_);
+    ASSERT_EQ(cellularDataHandler_->lastMcc_, "460");
+ 
+    UnmockManager();
+}
+ 
+HWTEST_F(CellularDataHandlerBranchTest, HandleResidentNetworkChanged_007, Function | MediumTest | Level3)
+{
+    InitCellularDataHandler();
+    InitMockManager();
+ 
+    // Test case: One abroad MCC to another abroad MCC
+    cellularDataHandler_->lastMcc_ = "454";
+    std::string plmn = "44001";
+    auto event = AppExecFwk::InnerEvent::Get(0, std::make_shared<std::string>(plmn));
+    cellularDataHandler_->HandleResidentNetworkChanged(event);
+    ASSERT_FALSE(cellularDataHandler_->isMccChanged_);
+    ASSERT_EQ(cellularDataHandler_->lastMcc_, "440");
+ 
+    UnmockManager();
+}
+
+HWTEST_F(CellularDataHandlerBranchTest, HandleResidentNetworkChanged_008, Function | MediumTest | Level3)
+{
+    InitCellularDataHandler();
+    InitMockManager();
+
+    // Test case: User data roaming is on
+    cellularDataHandler_->dataSwitchSettings_->UpdateUserDataRoamingOn(true);
+    cellularDataHandler_->lastMcc_ = "460";
+    std::string plmn = "45401";
+    auto event = AppExecFwk::InnerEvent::Get(0, std::make_shared<std::string>(plmn));
+    cellularDataHandler_->HandleResidentNetworkChanged(event);
+    ASSERT_FALSE(cellularDataHandler_->isMccChanged_);
+    EXPECT_EQ(cellularDataHandler_->lastMcc_, "454");
+
+    UnmockManager();
+}
+
+HWTEST_F(CellularDataHandlerBranchTest, HandleResidentNetworkChanged_009, Function | MediumTest | Level3)
+{
+    InitCellularDataHandler();
+    InitMockManager();
+
+    // Test case: User data roaming is off
+    cellularDataHandler_->dataSwitchSettings_->UpdateUserDataRoamingOn(false);
+    cellularDataHandler_->lastMcc_ = "460";
+    std::string plmn = "45401";
+    auto event = AppExecFwk::InnerEvent::Get(0, std::make_shared<std::string>(plmn));
+    cellularDataHandler_->HandleResidentNetworkChanged(event);
+    ASSERT_TRUE(cellularDataHandler_->isMccChanged_);
+    ASSERT_EQ(cellularDataHandler_->lastMcc_, "454");
+
+    UnmockManager();
+}
 
 HWTEST_F(CellularDataHandlerBranchTest, CheckAttachAndSimState_001, Function | MediumTest | Level3)
 {
     InitCellularDataHandler();
     InitMockManager();
+    cellularDataHandler_->isMccChanged_ = false;
 
     auto apnHolder =
         cellularDataHandler_->apnManager_->FindApnHolderById(DataContextRolesId::DATA_CONTEXT_ROLE_MMS_ID);
@@ -486,10 +614,27 @@ HWTEST_F(CellularDataHandlerBranchTest, CheckAttachAndSimState_001, Function | M
     EXPECT_CALL(*mockNetworkSearchManager, GetPsRegState(_)).WillOnce(Return(0));
     EXPECT_FALSE(cellularDataHandler_->CheckAttachAndSimState(apnHolder));
 
+    cellularDataHandler_->isMccChanged_ = true;
+    EXPECT_FALSE(cellularDataHandler_->CheckAttachAndSimState(apnHolder));
+
+    cellularDataHandler_->isMccChanged_ = false;
     cellularDataHandler_->RemoveAllEvents();
     EXPECT_CALL(*mockNetworkSearchManager, GetPsRegState(_)).WillOnce(Return(1));
     cellularDataHandler_->CheckAttachAndSimState(apnHolder);
     EXPECT_FALSE(cellularDataHandler_->HasInnerEvent(CellularDataEventCode::MSG_RESUME_DATA_PERMITTED_TIMEOUT));
+}
+
+HWTEST_F(CellularDataHandlerBranchTest, IsCellularDataAllowedByExt_001, Function | MediumTest | Level3)
+{
+    auto cellularDataHandler = TestAsyncUtils::MakeDrainedHandler(0);
+    cellularDataHandler->Init();
+    sptr<ApnHolder> apnHolder = nullptr;
+    EXPECT_FALSE(cellularDataHandler->CheckCellularDataSlotId(apnHolder));
+ 
+    cellularDataHandler.reset();
+    cellularDataHandler = TestAsyncUtils::MakeDrainedHandler(2);
+    cellularDataHandler->Init();
+    EXPECT_FALSE(cellularDataHandler->CheckCellularDataSlotId(apnHolder));
 }
 }  // namespace Telephony
 }  // namespace OHOS

@@ -46,6 +46,8 @@ public:
     MOCK_METHOD(int32_t, UpdateNetStateForTest, (const sptr<NetSpecifier> &netSpecifier, int32_t netState));
     MOCK_METHOD(int32_t, UpdateNetSupplierInfo, (uint32_t supplierId, const sptr<NetSupplierInfo> &netSupplierInfo));
     MOCK_METHOD(int32_t, UpdateNetLinkInfo, (uint32_t supplierId, const sptr<NetLinkInfo> &netLinkInfo));
+    MOCK_METHOD(int32_t, UpdateNetLinkInfo, (uint32_t supplierId, const sptr<NetLinkInfo> &netLinkInfo,
+        int32_t totalSlices, int32_t sliceIndex));
     MOCK_METHOD(int32_t, SetReuseSupplierId, (uint32_t supplierId, uint32_t reuseSupplierId, bool isReused));
     MOCK_METHOD(int32_t, GetIfaceNames, (NetBearType bearerType, std::list<std::string> &ifaceNames));
     MOCK_METHOD(
@@ -64,7 +66,6 @@ public:
     MOCK_METHOD(int32_t, GetSpecificNetByIdent,
         (NetBearType bearerType, const std::string &ident, std::list<int32_t> &netIdList));
     MOCK_METHOD(int32_t, GetAllNets, (std::list<int32_t> & netIdList));
-    MOCK_METHOD(int32_t, GetSpecificUidNet, (int32_t uid, int32_t &netId));
     MOCK_METHOD(int32_t, GetConnectionProperties, (int32_t netId, NetLinkInfo &info));
     MOCK_METHOD(int32_t, GetNetCapabilities, (int32_t netId, NetManagerStandard::NetAllCapabilities &netAllCap));
     MOCK_METHOD(int32_t, BindSocket, (int32_t socketFd, int32_t netId));
@@ -73,6 +74,7 @@ public:
     MOCK_METHOD(int32_t, SetGlobalHttpProxy, (const HttpProxy &httpProxy));
     MOCK_METHOD(int32_t, GetGlobalHttpProxy, (HttpProxy & httpProxy));
     MOCK_METHOD(int32_t, GetDefaultHttpProxy, (int32_t bindNetId, HttpProxy &httpProxy));
+    MOCK_METHOD(int32_t, RefreshGlobalHttpProxy, (const sptr<IRefreshHttpProxyCallback> &callback));
     MOCK_METHOD(int32_t, GetNetIdByIdentifier, (const std::string &ident, std::list<int32_t> &netIdList));
     MOCK_METHOD(int32_t, SetAppNet, (int32_t netId));
     MOCK_METHOD(int32_t, RegisterNetInterfaceCallback, (const sptr<INetInterfaceStateCallback> &callback));
@@ -94,7 +96,7 @@ public:
     MOCK_METHOD(int32_t, GetSlotType, (std::string & type));
     MOCK_METHOD(int32_t, FactoryResetNetwork, ());
     MOCK_METHOD(int32_t, RegisterNetFactoryResetCallback, (const sptr<INetFactoryResetCallback> &callback));
-    MOCK_METHOD(int32_t, IsPreferCellularUrl, (const std::string &url, bool &preferCellular));
+    MOCK_METHOD(int32_t, IsPreferCellularUrl, (const std::string &url, PreferCellularType &preferCellular));
     MOCK_METHOD(int32_t, RegisterPreAirplaneCallback, (const sptr<IPreAirplaneCallback> callback));
     MOCK_METHOD(int32_t, UnregisterPreAirplaneCallback, (const sptr<IPreAirplaneCallback> callback));
     MOCK_METHOD(
@@ -102,10 +104,12 @@ public:
     MOCK_METHOD(int32_t, UpdateSupplierScore, (uint32_t supplierId, uint32_t detectionStatus));
     MOCK_METHOD(int32_t, EnableVnicNetwork, (const sptr<NetLinkInfo> &netLinkInfo, const std::set<int32_t> &uids));
     MOCK_METHOD(int32_t, DisableVnicNetwork, ());
-    MOCK_METHOD(int32_t, EnableDistributedClientNet, (const std::string &virnicAddr, const std::string &iif));
+    MOCK_METHOD(int32_t, EnableDistributedClientNet,
+        (const std::string &virnicAddr, const std::string &virnicName, const std::string &iif));
     MOCK_METHOD(int32_t, EnableDistributedServerNet,
         (const std::string &iif, const std::string &devIface, const std::string &dstAddr, const std::string &gw));
-    MOCK_METHOD(int32_t, DisableDistributedNet, (bool isServer));
+    MOCK_METHOD(int32_t, DisableDistributedNet,
+        (bool isServer, const std::string &virnicName, const std::string &dstAddr));
     MOCK_METHOD(int32_t, CloseSocketsUid, (int32_t netId, uint32_t uid));
     MOCK_METHOD(int32_t, SetNetInterfaceIpAddress, (const std::string &iface, const std::string &ipAddress));
     MOCK_METHOD(int32_t, UnregisterNetInterfaceCallback, (const sptr<INetInterfaceStateCallback> &callback));
@@ -122,7 +126,7 @@ public:
     MOCK_METHOD(int32_t, DelStaticIpv6Addr, (const std::string &ipAddr, const std::string &macAddr,
         const std::string &ifName));
     MOCK_METHOD(int32_t, QueryTraceRoute, (const std::string &destination, int32_t maxJumpNumber,
-        int32_t packetsType, std::string &traceRouteInfo));
+        int32_t packetsType, std::string &traceRouteInfo, bool isCallerNative));
     MOCK_METHOD(int32_t, SetPacFileUrl, (const std::string &pacUrl));
     MOCK_METHOD(int32_t, SetProxyMode, (const OHOS::NetManagerStandard::ProxyModeType mode));
     MOCK_METHOD(int32_t, GetProxyMode, (OHOS::NetManagerStandard::ProxyModeType &mode));
@@ -137,6 +141,8 @@ public:
         const std::string &ip, uint32_t mask));
     MOCK_METHOD(int32_t, GetConnectOwnerUid, (const NetConnInfo &netConnInfo, int32_t &ownerUid));
     MOCK_METHOD(int32_t, GetSystemNetPortStates, (OHOS::NetManagerStandard::NetPortStatesInfo &netPortStatesInfo));
+    MOCK_METHOD(int32_t, IsDeadFlowResetTargetBundle, (const std::string &bundleName, bool &flag));
+    MOCK_METHOD(int32_t, RenewDhcp, (int32_t netId), (override));
 };
 
 }  // namespace NetManagerStandard
