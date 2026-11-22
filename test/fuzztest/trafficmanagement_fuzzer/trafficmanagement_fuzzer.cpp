@@ -26,6 +26,7 @@
 using namespace OHOS::Telephony;
 
 namespace OHOS {
+namespace {
 constexpr int32_t SLOT_NUM_MAX = 3;
 
 void TrafficManagementFuzzTest(const uint8_t *data, size_t size)
@@ -50,6 +51,7 @@ void DoSomethingInterestingWithMyAPI(const uint8_t *data, size_t size)
     }
     TrafficManagementFuzzTest(data, size);
 }
+} // namespace
 } // namespace OHOS
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
@@ -58,4 +60,3 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     OHOS::DoSomethingInterestingWithMyAPI(data, size);
     return 0;
 }
-
