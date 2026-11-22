@@ -26,7 +26,9 @@
 using namespace OHOS::Telephony;
 
 namespace OHOS {
+namespace {
 constexpr int32_t SLOT_NUM_MAX = 3;
+constexpr int32_t SIM_DETECTED_MAX = 2;
 
 void DataSwitchSettingsFuzzTest(const uint8_t *data, size_t size)
 {
@@ -36,7 +38,7 @@ void DataSwitchSettingsFuzzTest(const uint8_t *data, size_t size)
     FuzzedDataProvider fdp(data, size);
     int32_t slotId = fdp.ConsumeIntegralInRange<int32_t>(0, SLOT_NUM_MAX);
     bool enable = fdp.ConsumeBool();
-    int32_t simDetected = fdp.ConsumeIntegralInRange<int32_t>(0, 2);
+    int32_t simDetected = fdp.ConsumeIntegralInRange<int32_t>(0, SIM_DETECTED_MAX);
 
     std::shared_ptr<DataSwitchSettings> settings = std::make_shared<DataSwitchSettings>(slotId);
     settings->LoadSwitchValue();
@@ -72,6 +74,7 @@ void DoSomethingInterestingWithMyAPI(const uint8_t *data, size_t size)
     }
     DataSwitchSettingsFuzzTest(data, size);
 }
+} // namespace
 } // namespace OHOS
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
@@ -80,4 +83,3 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     OHOS::DoSomethingInterestingWithMyAPI(data, size);
     return 0;
 }
-
