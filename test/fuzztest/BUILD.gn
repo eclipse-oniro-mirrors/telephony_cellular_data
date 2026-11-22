@@ -18,7 +18,10 @@ group("fuzztest") {
   testonly = true
   deps = []
 
+  deps += [ "apnmanager_fuzzer:fuzztest" ]
+  deps += [ "dataswitchsettings_fuzzer:fuzztest" ]
   deps += [ "getcellulardatastate_fuzzer:fuzztest" ]
+  deps += [ "trafficmanagement_fuzzer:fuzztest" ]
   deps += [ "updateactivemachine_fuzzer:fuzztest" ]
   deps += [ "updatecellulardata_fuzzer:fuzztest" ]
   deps += [ "updatedisconnectmachine_fuzzer:fuzztest" ]
