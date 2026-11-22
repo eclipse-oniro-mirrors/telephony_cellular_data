@@ -26,6 +26,7 @@
 using namespace OHOS::Telephony;
 
 namespace OHOS {
+namespace {
 constexpr int32_t SLOT_NUM_MAX = 3;
 constexpr int32_t APN_ID_MAX = 10;
 constexpr int32_t APN_STRING_LENGTH = 32;
@@ -78,7 +79,10 @@ void ApnManagerInstanceFuzzTest(const uint8_t *data, size_t size)
     int32_t slotId = fdp.ConsumeIntegralInRange<int32_t>(0, SLOT_NUM_MAX);
     std::string apnType = fdp.ConsumeRandomLengthString(APN_STRING_LENGTH);
 
-    sptr<ApnManager> apnManager = new ApnManager();
+    sptr<ApnManager> apnManager = new (std::nothrow) ApnManager();
+    if (apnManager == nullptr) {
+        return;
+    }
     apnManager->InitApnHolders();
     apnManager->GetApnHolder(apnType);
     apnManager->GetAllApnHolder();
@@ -91,10 +95,11 @@ void ApnManagerInstanceFuzzTest(const uint8_t *data, size_t size)
     apnManager->ClearAllApnBad();
 
     int32_t apnId = fdp.ConsumeIntegralInRange<int32_t>(0, APN_ID_MAX);
+    std::string errMsg;
     apnManager->FindApnHolderById(apnId);
     apnManager->GetApnItemById(apnId);
     apnManager->FilterMatchedApns(apnType, slotId);
-    apnManager->CreateAllApnItemByDatabase(slotId);
+    apnManager->CreateAllApnItemByDatabase(slotId, errMsg);
     apnManager->ResetApns(slotId);
 }
 
@@ -111,6 +116,7 @@ void DoSomethingInterestingWithMyAPI(const uint8_t *data, size_t size)
     FindCapabilityByApnIdFuzzTest(data, size);
     ApnManagerInstanceFuzzTest(data, size);
 }
+} // namespace
 } // namespace OHOS
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
@@ -119,4 +125,3 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     OHOS::DoSomethingInterestingWithMyAPI(data, size);
     return 0;
 }
-
