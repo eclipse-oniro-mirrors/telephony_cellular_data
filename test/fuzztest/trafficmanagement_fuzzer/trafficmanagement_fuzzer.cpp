@@ -19,7 +19,6 @@
 #include <cstdint>
 #include <fuzzer/FuzzedDataProvider.h>
 
-#define private public
 #include "adddatatoken_fuzzer.h"
 #include "traffic_management.h"
 
