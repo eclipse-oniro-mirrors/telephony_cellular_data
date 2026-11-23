@@ -187,6 +187,11 @@ public:
     MOCK_METHOD(int32_t, UnRegisterEmcRescueNetInfoCallback, (int32_t type), (override));
     MOCK_METHOD(int32_t, StartEmcRescueService, (int64_t ueId), (override));
     MOCK_METHOD(int32_t, StopEmcRescueService, (int64_t ueId), (override));
+    MOCK_METHOD(int32_t, StartHiddenCameraDetection,
+        (const sptr<IHiddenCameraDetectionCallback> &callback, const HiddenCameraDetectionConfig &config,
+        const sptr<IRawParcelCallback> &rawCallback), (override));
+    MOCK_METHOD(int32_t, StopHiddenCameraDetection, (const sptr<IRawParcelCallback> &rawCallback), (override));
+    MOCK_METHOD(int32_t, KeepHiddenCameraDetection, (const sptr<IRawParcelCallback> &rawCallback), (override));
 };
 }  // namespace Telephony
 }  // namespace OHOS

@@ -15,6 +15,7 @@
 
 #include "cellular_data_controller.h"
 
+#include "cellular_data_settings_rdb_helper.h"
 #include "core_manager_inner.h"
 #include "network_search_callback.h"
 static constexpr int32_t SIM_ACCOUNT_LOADED_REGISTER = 0;
@@ -73,15 +74,6 @@ int32_t CellularDataController::SetCellularDataEnable(bool userDataEnabled)
         return TELEPHONY_ERR_LOCAL_PTR_NULL;
     }
     return cellularDataHandler_->SetCellularDataEnable(userDataEnabled);
-}
-
-int32_t CellularDataController::GetIntelligenceSwitchState(bool &switchState)
-{
-    if (cellularDataHandler_ == nullptr) {
-        TELEPHONY_LOGE("Slot%{public}d: cellularDataHandler_ is null", slotId_);
-        return TELEPHONY_ERR_LOCAL_PTR_NULL;
-    }
-    return cellularDataHandler_->GetIntelligenceSwitchState(switchState);
 }
 
 int32_t CellularDataController::SetIntelligenceSwitchEnable(bool userDataEnabled)
@@ -395,6 +387,7 @@ void CellularDataController::SystemAbilityStatusChangeListener::OnRemoveSystemAb
             break;
         case DISTRIBUTED_KV_DATA_SERVICE_ABILITY_ID:
             TELEPHONY_LOGE("DISTRIBUTED_KV_DATA_SERVICE_ABILITY_ID stopped");
+            CellularDataSettingsRdbHelper::GetInstance()->ReleaseSettingsHelper();
             break;
         default:
             TELEPHONY_LOGE("systemAbilityId is invalid");

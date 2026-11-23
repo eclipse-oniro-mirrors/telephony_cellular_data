@@ -66,7 +66,6 @@ public:
     MOCK_METHOD(int32_t, GetSpecificNetByIdent,
         (NetBearType bearerType, const std::string &ident, std::list<int32_t> &netIdList));
     MOCK_METHOD(int32_t, GetAllNets, (std::list<int32_t> & netIdList));
-    MOCK_METHOD(int32_t, GetSpecificUidNet, (int32_t uid, int32_t &netId));
     MOCK_METHOD(int32_t, GetConnectionProperties, (int32_t netId, NetLinkInfo &info));
     MOCK_METHOD(int32_t, GetNetCapabilities, (int32_t netId, NetManagerStandard::NetAllCapabilities &netAllCap));
     MOCK_METHOD(int32_t, BindSocket, (int32_t socketFd, int32_t netId));
@@ -143,6 +142,7 @@ public:
     MOCK_METHOD(int32_t, GetConnectOwnerUid, (const NetConnInfo &netConnInfo, int32_t &ownerUid));
     MOCK_METHOD(int32_t, GetSystemNetPortStates, (OHOS::NetManagerStandard::NetPortStatesInfo &netPortStatesInfo));
     MOCK_METHOD(int32_t, IsDeadFlowResetTargetBundle, (const std::string &bundleName, bool &flag));
+    MOCK_METHOD(int32_t, RenewDhcp, (int32_t netId), (override));
 };
 
 }  // namespace NetManagerStandard

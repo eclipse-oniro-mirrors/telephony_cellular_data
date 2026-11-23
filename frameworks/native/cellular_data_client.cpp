@@ -164,6 +164,26 @@ int32_t CellularDataClient::GetDefaultCellularDataSlotId()
     return defaultCellularDataSlotId_;
 }
 
+int32_t CellularDataClient::GetDefaultCellularDataSlotIdFromProxy()
+{
+    sptr<ICellularDataManager> proxy = GetProxy();
+    // LCOV_EXCL_START
+    if (proxy == nullptr) {
+        TELEPHONY_LOGE("proxy is null");
+        return -1;
+    }
+    // LCOV_EXCL_STOP
+    int32_t slotId;
+    int32_t ret = proxy->GetDefaultCellularDataSlotId(slotId);
+    // LCOV_EXCL_START
+    if (ret != TELEPHONY_ERR_SUCCESS) {
+        TELEPHONY_LOGE("GetDefaultCellularDataSlotId IPC error, %{public}d", ret);
+        return -1;
+    }
+    // LCOV_EXCL_STOP
+    return slotId;
+}
+
 int32_t CellularDataClient::GetDefaultCellularDataSimId(int32_t &simId)
 {
     RegisterSimAccountCallback();
@@ -410,16 +430,6 @@ int32_t CellularDataClient::InitCellularDataController(int32_t slotId)
         return TELEPHONY_ERR_IPC_CONNECT_STUB_FAIL;
     }
     return proxy->InitCellularDataController(slotId);
-}
-
-int32_t CellularDataClient::GetIntelligenceSwitchState(bool &switchState)
-{
-    sptr<ICellularDataManager> proxy = GetProxy();
-    if (proxy == nullptr) {
-        TELEPHONY_LOGE("proxy is null");
-        return TELEPHONY_ERR_IPC_CONNECT_STUB_FAIL;
-    }
-    return proxy->GetIntelligenceSwitchState(switchState);
 }
 
 bool CellularDataClient::IsCellularDataSysAbilityExist(sptr<IRemoteObject> &object) __attribute__((no_sanitize("cfi")))

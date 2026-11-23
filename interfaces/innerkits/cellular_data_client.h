@@ -73,14 +73,6 @@ public:
     int32_t GetApnState(int32_t slotId, const std::string &apnType);
 
     /**
-     * Get IntelligenceSwitch State
-     *
-     * @param switchState Returns IntelligenceSwitch State
-     * @return Returns 0 on success, others on failure.
-     */
-    int32_t GetIntelligenceSwitchState(bool &switchState);
-
-    /**
      * @brief Get recovery state
      */
     int32_t GetDataRecoveryState();
@@ -109,6 +101,13 @@ public:
      * @return Returns the default settings data card, -1 error code
      */
     int32_t GetDefaultCellularDataSlotId();
+
+    /**
+     * @brief Get the slotId that uses the data traffic by default
+     *
+     * @return Returns the default traffic card from proxy
+     */
+    int32_t GetDefaultCellularDataSlotIdFromProxy();
 
     /**
      * Get the simId that uses the data traffic by default

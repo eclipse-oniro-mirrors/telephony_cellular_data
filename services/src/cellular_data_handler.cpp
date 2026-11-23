@@ -204,22 +204,6 @@ int32_t CellularDataHandler::IsCellularDataRoamingEnabled(bool &dataRoamingEnabl
     return TELEPHONY_ERR_SUCCESS;
 }
 
-int32_t CellularDataHandler::GetIntelligenceSwitchState(bool &switchState)
-{
-    if (dataSwitchSettings_ == nullptr) {
-        TELEPHONY_LOGE("Slot%{public}d: dataSwitchSettings_ is null.", slotId_);
-        return TELEPHONY_ERR_LOCAL_PTR_NULL;
-    }
-    bool switchEnabled = false;
-    int32_t result = dataSwitchSettings_->QueryIntelligenceSwitchStatus(switchEnabled);
-    if (result != TELEPHONY_ERR_SUCCESS) {
-        TELEPHONY_LOGE("Slot%{public}d: Query result: %{public}d", slotId_, result);
-    }
-    TELEPHONY_LOGI("GetIntelligenceSwitchState: %{public}d    -- %{public}d", switchState, switchEnabled);
-    switchState = switchEnabled;
-    return result;
-}
-
 int32_t CellularDataHandler::SetCellularDataRoamingEnabled(bool dataRoamingEnabled)
 {
     if (dataSwitchSettings_ == nullptr) {
@@ -485,8 +469,13 @@ void CellularDataHandler::EstablishAllApnsIfConnectable()
 bool CellularDataHandler::SetDataPermittedForMms(bool dataPermittedForMms)
 {
     TELEPHONY_LOGI("SetDataPermittedForMms:%{public}d", dataPermittedForMms);
-    if (incallDataStateMachine_ != nullptr) {
-        TELEPHONY_LOGI("Slot%{public}d: incall data active", slotId_);
+    // incallDataStateMachine_ 创建后常驻（通话结束仅 DeInit 清内部状态，不清本指针），
+    // 不能以指针非空判定通话中；须以状态机记录的实际通话状态判定（IDLE/DISCONNECTED 视为已结束）
+    if (incallDataStateMachine_ != nullptr &&
+        incallDataStateMachine_->GetCallState() != static_cast<int32_t>(TelCallStatus::CALL_STATUS_IDLE) &&
+        incallDataStateMachine_->GetCallState() != static_cast<int32_t>(TelCallStatus::CALL_STATUS_DISCONNECTED)) {
+        TELEPHONY_LOGI("Slot%{public}d: incall data active, callState:%{public}d", slotId_,
+            incallDataStateMachine_->GetCallState());
         return false;
     }
     // For slotId=3 in TSTS mode, do not send SetDataPermitted to slot0 or slot3
@@ -525,7 +514,8 @@ bool CellularDataHandler::SetDataPermittedForMms(bool dataPermittedForMms)
 bool CellularDataHandler::CheckDataPermittedByDsds()
 {
 #ifdef OHOS_BUILD_ENABLE_TELEPHONY_EXT
-    if (TELEPHONY_EXT_WRAPPER.isVSimEnabled_ && TELEPHONY_EXT_WRAPPER.isVSimEnabled_()) {
+    if (TELEPHONY_EXT_WRAPPER.isVSimEnabled_ && TELEPHONY_EXT_WRAPPER.isVSimEnabled_() &&
+        TELEPHONY_EXT_WRAPPER.isVSimInDisableProcess_ && !TELEPHONY_EXT_WRAPPER.isVSimInDisableProcess_()) {
         return (slotId_ == CELLULAR_DATA_VSIM_SLOT_ID);
     }
 #endif
@@ -565,11 +555,19 @@ bool CellularDataHandler::CheckCellularDataSlotId(sptr<ApnHolder> &apnHolder)
         TELEPHONY_LOGE("slot%{public}d, VSimEnabled & not mms type, ret false", slotId_);
         return false;
     }
-    if (TELEPHONY_EXT_WRAPPER.isDualCellularCardAllowed_) {
-        if (TELEPHONY_EXT_WRAPPER.isDualCellularCardAllowed_()) {
+    // LCOV_EXCL_START
+    if (slotId_ >= DISTRIBUTED_MULTI_DEVICE_SLOTID_START) {
+        if (TELEPHONY_EXT_WRAPPER.isDistributedCellularEnabledForSlot_ &&
+            TELEPHONY_EXT_WRAPPER.isDistributedCellularEnabledForSlot_(slotId_)) {
             return true;
         }
+        return false;
     }
+    if (TELEPHONY_EXT_WRAPPER.isDualCellularCardAllowed_ &&
+        TELEPHONY_EXT_WRAPPER.isDualCellularCardAllowed_()) {
+        return true;
+    }
+    // LCOV_EXCL_STOP
 #endif
 
     if (defSlotId != slotId_ && !apnType.compare(DATA_CONTEXT_ROLE_DEFAULT)) {
@@ -945,6 +943,7 @@ void CellularDataHandler::DataConnCompleteUpdateState(const sptr<ApnHolder> &apn
     if (connectionManager_ != nullptr) {
         connectionManager_->StartStallDetectionTimer();
         connectionManager_->BeginNetStatistics();
+        TELEPHONY_LOGI("BeginNetStatistics");
     }
     if (!physicalConnectionActiveState_) {
         physicalConnectionActiveState_ = true;
@@ -976,7 +975,14 @@ std::shared_ptr<DataShare::DataShareHelper> CellularDataHandler::CreatorDataShar
         TELEPHONY_LOGE("remoteObj is nullptr.");
         return nullptr;
     }
-    return DataShare::DataShareHelper::Creator(remoteObj, CELLULAR_DATA_RDB_URI);
+    auto [ret, dataShareHelper] = DataShare::DataShareHelper::Create(remoteObj, CELLULAR_DATA_RDB_URI, "");
+    // LCOV_EXCL_START
+    if (ret != DataShare::E_OK) {
+        TELEPHONY_LOGE("CreatorDataShareHelper fail %{public}d.", ret);
+        return nullptr;
+    }
+    // LCOV_EXCL_STOP
+    return dataShareHelper;
 }
 
 bool CellularDataHandler::GetCurrentDataShareApnInfo(std::shared_ptr<DataShare::DataShareHelper> dataShareHelper,
@@ -1611,7 +1617,12 @@ void CellularDataHandler::HandleDefaultDataSubscriptionChanged()
 {
     TELEPHONY_LOGI("Slot%{public}d", slotId_);
     // For slotId=3 in TSTS mode, do not send SetDataPermitted
-    if (slotId_ == CELLDATA_SLOT_ID_3 && CellularDataUtils::IsTstsModeEnabled()) {
+    CoreManagerInner &coreInner = CoreManagerInner::GetInstance();
+    const int32_t defSlotId = coreInner.GetDefaultCellularDataSlotId();
+    if (defSlotId >= DISTRIBUTED_MULTI_DEVICE_SLOTID_START) {
+        TELEPHONY_LOGI("default slot is distributed, skip SetDataPermitted");
+    } else if ((slotId_ == CELLDATA_SLOT_ID_3 && CellularDataUtils::IsTstsModeEnabled()) ||
+        (slotId_ == CELLDATA_SLOT_ID_2)) {
         TELEPHONY_LOGI("TSTS mode, skip SetDataPermitted for slotId=3");
     } else {
         if (CheckDataPermittedByDsds()) {
@@ -1623,11 +1634,14 @@ void CellularDataHandler::HandleDefaultDataSubscriptionChanged()
     if (dataSwitchSettings_ != nullptr) {
         dataSwitchSettings_->LoadSwitchValue();
     }
-    CoreManagerInner &coreInner = CoreManagerInner::GetInstance();
-    const int32_t defSlotId = coreInner.GetDefaultCellularDataSlotId();
+    bool isVirtualModemSlot = false;
+#ifdef OHOS_BUILD_ENABLE_TELEPHONY_EXT
+    isVirtualModemSlot =
+        TELEPHONY_EXT_WRAPPER.isVirtualModemSlot_ && TELEPHONY_EXT_WRAPPER.isVirtualModemSlot_(slotId_);
+#endif
     if (defSlotId == slotId_) {
         SendEvent(CellularDataEventCode::MSG_ESTABLISH_ALL_APNS_IF_CONNECTABLE);
-    } else {
+    } else if (!isVirtualModemSlot) {
         ClearAllConnections(DisConnectionReason::REASON_CLEAR_CONNECTION);
     }
 }
