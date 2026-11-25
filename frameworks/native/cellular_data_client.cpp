@@ -25,17 +25,53 @@ namespace OHOS {
 namespace Telephony {
 int32_t CellularDataClient::defaultCellularDataSlotId_ = INVALID_MAIN_CARD_SLOTID;
 int32_t CellularDataClient::defaultCellularDataSimId_ = 0;
+std::atomic<CellularDataClient *> CellularDataClient::instancePtr_ { nullptr };
 CellularDataClient::CellularDataClient()
 {
     if (callback_ == nullptr) {
         callback_ = new DataSimAccountCallback();
     }
+    instancePtr_.store(this, std::memory_order_release);
 }
 
 CellularDataClient::~CellularDataClient()
 {
-    UnregisterSimAccountCallback();
-    RemoveDeathRecipient();
+    ReleaseProxyOnSoUnload();
+}
+
+void CellularDataClient::ReleaseInstanceOnSoUnload()
+{
+    CellularDataClient *client = instancePtr_.load(std::memory_order_acquire);
+    if (client == nullptr) {
+        TELEPHONY_LOGI("cellular data client is not created, no need to release");
+        return;
+    }
+    client->ReleaseProxyOnSoUnload();
+}
+
+void CellularDataClient::ReleaseProxyOnSoUnload()
+{
+    std::lock_guard<std::mutex> lock(mutexProxy_);
+    sptr<ICellularDataManager> proxy = proxy_;
+    if (proxy != nullptr) {
+        if (registerStatus_ && callback_ != nullptr) {
+            int32_t ret = proxy->UnregisterSimAccountCallback(callback_);
+            TELEPHONY_LOGI("unregister sim account callback before so unload, ret:%{public}d", ret);
+        }
+        if (deathRecipient_ != nullptr) {
+            sptr<IRemoteObject> serviceRemote = proxy->AsObject();
+            if (serviceRemote != nullptr) {
+                serviceRemote->RemoveDeathRecipient(deathRecipient_);
+                TELEPHONY_LOGI("remove death recipient before so unload");
+            }
+        }
+    }
+    registerStatus_ = false;
+    deathRecipient_ = nullptr;
+    proxy_ = nullptr;
+    // Keep callback_ alive because the service may release its remote reference asynchronously.
+    defaultCellularDataSlotId_ = INVALID_MAIN_CARD_SLOTID;
+    defaultCellularDataSimId_ = 0;
 }
 
 void CellularDataClient::RemoveDeathRecipient()
@@ -620,5 +656,12 @@ int32_t CellularDataClient::GetActiveApnName(std::string &apnName)
     }
     return proxy->GetActiveApnName(apnName);
 }
+
+namespace {
+__attribute__((destructor)) void CellularDataClientSoUnload()
+{
+    CellularDataClient::ReleaseInstanceOnSoUnload();
+}
+} // namespace
 } // namespace Telephony
 } // namespace OHOS

@@ -12,11 +12,12 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-#define private public
-#define protected public
-
+#include <atomic>
 #include <cstdio>
 #include <cstring>
+
+#define private public
+#define protected public
 
 #include "apn_activate_report_info.h"
 #include "apn_attribute.h"
@@ -845,6 +846,84 @@ HWTEST_F(CellularDataClientTest, ApnActivateReportInfo_Parcel_WriteFail_001, Tes
         ASSERT_TRUE(parcel.WriteString(std::string(fillFor[k], 'x')));
         EXPECT_FALSE(src.Marshalling(parcel));
     }
+}
+
+HWTEST_F(CellularDataClientTest, ReleaseInstanceOnSoUnload_001, TestSize.Level0)
+{
+    CellularDataClient &client = CellularDataClient::GetInstance();
+    sptr<IPCObjectStub> stub = new IPCObjectStub();
+    client.registerStatus_ = true;
+    client.deathRecipient_ = new CellularDataClient::CellularDataDeathRecipient(client);
+    client.defaultCellularDataSlotId_ = 0;
+    client.defaultCellularDataSimId_ = 1;
+    EXPECT_CALL(*mockCellularData_, UnregisterSimAccountCallback(_)).WillOnce(Return(TELEPHONY_ERR_SUCCESS));
+    EXPECT_CALL(*mockCellularData_, AsObject()).WillOnce(Return(sptr<IRemoteObject>(stub)));
+
+    CellularDataClient::ReleaseInstanceOnSoUnload();
+
+    EXPECT_EQ(client.proxy_, nullptr);
+    EXPECT_EQ(client.deathRecipient_, nullptr);
+    EXPECT_FALSE(client.registerStatus_);
+    EXPECT_EQ(client.defaultCellularDataSlotId_, INVALID_MAIN_CARD_SLOTID);
+    EXPECT_EQ(client.defaultCellularDataSimId_, 0);
+}
+
+HWTEST_F(CellularDataClientTest, ReleaseInstanceOnSoUnload_002, TestSize.Level0)
+{
+    CellularDataClient &client = CellularDataClient::GetInstance();
+    client.proxy_ = nullptr;
+    client.deathRecipient_ = nullptr;
+    client.registerStatus_ = true;
+    EXPECT_CALL(*mockCellularData_, UnregisterSimAccountCallback(_)).Times(0);
+    EXPECT_CALL(*mockCellularData_, AsObject()).Times(0);
+
+    CellularDataClient::ReleaseInstanceOnSoUnload();
+
+    EXPECT_EQ(client.proxy_, nullptr);
+    EXPECT_FALSE(client.registerStatus_);
+}
+
+HWTEST_F(CellularDataClientTest, ReleaseInstanceOnSoUnload_003, TestSize.Level0)
+{
+    CellularDataClient &client = CellularDataClient::GetInstance();
+    sptr<ICellularDataManager> savedProxy = client.proxy_;
+    CellularDataClient *savedInstance = CellularDataClient::instancePtr_.exchange(nullptr);
+    client.registerStatus_ = true;
+    EXPECT_CALL(*mockCellularData_, UnregisterSimAccountCallback(_)).Times(0);
+
+    CellularDataClient::ReleaseInstanceOnSoUnload();
+
+    EXPECT_EQ(client.proxy_, savedProxy);
+    EXPECT_TRUE(client.registerStatus_);
+    CellularDataClient::instancePtr_.store(savedInstance);
+}
+
+HWTEST_F(CellularDataClientTest, ReleaseInstanceOnSoUnload_004, TestSize.Level0)
+{
+    CellularDataClient &client = CellularDataClient::GetInstance();
+    client.registerStatus_ = false;
+    client.deathRecipient_ = nullptr;
+    EXPECT_CALL(*mockCellularData_, UnregisterSimAccountCallback(_)).Times(0);
+    EXPECT_CALL(*mockCellularData_, AsObject()).Times(0);
+
+    CellularDataClient::ReleaseInstanceOnSoUnload();
+
+    EXPECT_EQ(client.proxy_, nullptr);
+    EXPECT_FALSE(client.registerStatus_);
+}
+
+HWTEST_F(CellularDataClientTest, ReleaseInstanceOnSoUnload_005, TestSize.Level0)
+{
+    CellularDataClient &client = CellularDataClient::GetInstance();
+    client.registerStatus_ = false;
+    client.deathRecipient_ = new CellularDataClient::CellularDataDeathRecipient(client);
+    EXPECT_CALL(*mockCellularData_, AsObject()).WillOnce(Return(sptr<IRemoteObject>(nullptr)));
+
+    CellularDataClient::ReleaseInstanceOnSoUnload();
+
+    EXPECT_EQ(client.proxy_, nullptr);
+    EXPECT_EQ(client.deathRecipient_, nullptr);
+    EXPECT_FALSE(client.registerStatus_);
 }
 } // namespace Telephony
 } // namespace OHOS

@@ -16,6 +16,8 @@
 #ifndef CELLULAR_DATA_CLIENT_H
 #define CELLULAR_DATA_CLIENT_H
 
+#include <atomic>
+
 #include <singleton.h>
 
 #include "data_sim_account_callback.h"
@@ -334,6 +336,8 @@ public:
      */
     int32_t GetActiveApnName(std::string &apnName);
 
+    static void ReleaseInstanceOnSoUnload();
+
 private:
     class CellularDataDeathRecipient : public IRemoteObject::DeathRecipient {
     public:
@@ -354,6 +358,7 @@ private:
     bool IsValidSlotId(int32_t slotId);
     bool IsCellularDataSysAbilityExist(sptr<IRemoteObject> &object);
     void RemoveDeathRecipient();
+    void ReleaseProxyOnSoUnload();
 
 private:
     std::mutex mutexProxy_;
@@ -362,6 +367,7 @@ private:
     sptr<SimAccountCallback> callback_ { nullptr };
     static int32_t defaultCellularDataSlotId_;
     static int32_t defaultCellularDataSimId_;
+    static std::atomic<CellularDataClient *> instancePtr_;
     bool registerStatus_ = false;
 };
 } // namespace Telephony
