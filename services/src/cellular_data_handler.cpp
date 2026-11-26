@@ -540,6 +540,15 @@ bool CellularDataHandler::CheckDataPermittedByDsds()
     return true;
 }
 
+bool CheckDistributedState()
+{
+    if (TELEPHONY_EXT_WRAPPER.isDistributedCellularEnabledForSlot_ &&
+            TELEPHONY_EXT_WRAPPER.isDistributedCellularEnabledForSlot_(slotId_)) {
+            return true;
+        }
+        return false;
+}
+
 bool CellularDataHandler::CheckCellularDataSlotId(sptr<ApnHolder> &apnHolder)
 {
     if (apnHolder == nullptr) {
@@ -565,14 +574,10 @@ bool CellularDataHandler::CheckCellularDataSlotId(sptr<ApnHolder> &apnHolder)
         return false;
     }
     if (slotId_ >= DISTRIBUTED_MULTI_DEVICE_SLOTID_START) {
-        if (TELEPHONY_EXT_WRAPPER.isDistributedCellularEnabledForSlot_ &&
-            TELEPHONY_EXT_WRAPPER.isDistributedCellularEnabledForSlot_(slotId_)) {
-            return true;
-        }
-        return false;
+        return CheckDistributedState();
     }
     if (TELEPHONY_EXT_WRAPPER.isDualCellularCardAllowed_ &&
-        TELEPHONY_EXT_WRAPPER.isDualCellularCardAllowed_()) {
+        TELEPHONY_EXT_WRAPPER.isDualCellularCardAllowed_()) || (CheckDistributedState()) {
         return true;
     }
     // LCOV_EXCL_STOP
