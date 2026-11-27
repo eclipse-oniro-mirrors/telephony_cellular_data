@@ -540,7 +540,7 @@ bool CellularDataHandler::CheckDataPermittedByDsds()
     return true;
 }
 
-bool CheckDistributedState()
+bool CellularDataHandler::CheckDistributedState()
 {
     if (TELEPHONY_EXT_WRAPPER.isDistributedCellularEnabledForSlot_ &&
         TELEPHONY_EXT_WRAPPER.isDistributedCellularEnabledForSlot_(slotId_)) {
