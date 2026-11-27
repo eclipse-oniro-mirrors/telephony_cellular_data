@@ -543,10 +543,10 @@ bool CellularDataHandler::CheckDataPermittedByDsds()
 bool CheckDistributedState()
 {
     if (TELEPHONY_EXT_WRAPPER.isDistributedCellularEnabledForSlot_ &&
-            TELEPHONY_EXT_WRAPPER.isDistributedCellularEnabledForSlot_(slotId_)) {
-            return true;
-        }
-        return false;
+        TELEPHONY_EXT_WRAPPER.isDistributedCellularEnabledForSlot_(slotId_)) {
+        return true;
+    }
+    return false;
 }
 
 bool CellularDataHandler::CheckCellularDataSlotId(sptr<ApnHolder> &apnHolder)
