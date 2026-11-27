@@ -576,8 +576,8 @@ bool CellularDataHandler::CheckCellularDataSlotId(sptr<ApnHolder> &apnHolder)
     if (slotId_ >= DISTRIBUTED_MULTI_DEVICE_SLOTID_START) {
         return CheckDistributedState();
     }
-    if (TELEPHONY_EXT_WRAPPER.isDualCellularCardAllowed_ &&
-        TELEPHONY_EXT_WRAPPER.isDualCellularCardAllowed_() || CheckDistributedState()) {
+    if ((TELEPHONY_EXT_WRAPPER.isDualCellularCardAllowed_ &&
+        TELEPHONY_EXT_WRAPPER.isDualCellularCardAllowed_()) || CheckDistributedState()) {
         return true;
     }
     // LCOV_EXCL_STOP
