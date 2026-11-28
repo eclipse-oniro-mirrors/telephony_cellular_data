@@ -37,6 +37,9 @@ public:
     static bool ConvertStrToInt(const std::string& str, int32_t& value);
     static bool IsTstsModeEnabled();
     static int32_t GetDsdsModeForSlots(int32_t slotId1, int32_t slotId2, int32_t dsdsModeValue);
+    static bool IsMdmDualCardForbidden();
+    static bool IsMdmForbiddenApnType(const std::string &apnType);
+    static int32_t GetMdmAnchorSlotId();
 
 private:
     CellularDataUtils() = default;

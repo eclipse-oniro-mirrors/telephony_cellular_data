@@ -23,6 +23,8 @@
 namespace OHOS {
 namespace Telephony {
 using namespace NetManagerStandard;
+constexpr const char *MDM_DUAL_CARD_FORBID_PROP = "persist.edm.switch_datacard_disable";
+constexpr const char *MDM_DUAL_CARD_POLICY_FORBIDDEN = "true";
 std::vector<AddressInfo> CellularDataUtils::ParseIpAddr(const std::string &address)
 {
     std::vector<AddressInfo> ipInfoArray;
@@ -158,6 +160,30 @@ bool CellularDataUtils::GetDefaultMultipleConnectionsConfig()
     char connections[MIN_BUFFER_SIZE] = {0};
     GetParameter(CONFIG_MULTIPLE_CONNECTIONS, DEFAULT_MULTIPLE_CONNECTIONS, connections, MIN_BUFFER_SIZE);
     return std::atoi(connections) > 0 ? true : false;
+}
+
+bool CellularDataUtils::IsMdmDualCardForbidden()
+{
+    char mdmPolicy[32] = { 0 };
+    GetParameter(MDM_DUAL_CARD_FORBID_PROP, "false", mdmPolicy, sizeof(mdmPolicy));
+    return std::string(mdmPolicy) == MDM_DUAL_CARD_POLICY_FORBIDDEN;
+}
+
+bool CellularDataUtils::IsMdmForbiddenApnType(const std::string &apnType)
+{
+    return apnType == DATA_CONTEXT_ROLE_DEFAULT ||
+        apnType == DATA_CONTEXT_ROLE_INTERNAL_DEFAULT ||
+        apnType == DATA_CONTEXT_ROLE_MMS;
+}
+
+int32_t CellularDataUtils::GetMdmAnchorSlotId()
+{
+    int32_t primarySlotId = INVALID_SLOT_ID;
+    int32_t result = CoreManagerInner::GetInstance().GetPrimarySlotId(primarySlotId);
+    if (result == TELEPHONY_ERR_SUCCESS && primarySlotId >= 0) {
+        return primarySlotId;
+    }
+    return CoreManagerInner::GetInstance().GetDefaultCellularDataSlotId();
 }
 
 std::string CellularDataUtils::ConvertRadioTechToRadioName(const int32_t radioTech)

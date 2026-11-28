@@ -48,6 +48,8 @@ constexpr const char *PERMISSION_STARTUP_COMPLETED = "ohos.permission.RECEIVER_S
 constexpr const char *PERSIST_EDM_MOBILE_DATA_POLICY = "persist.edm.mobile_data_policy";
 constexpr const char *MOBILE_DATA_POLICY_FORCE_OPEN = "force_open";
 constexpr const char *MOBILE_DATA_POLICY_DISALLOW = "disallow";
+constexpr const char *MDM_DUAL_CARD_FORBID_PROP = "persist.edm.switch_datacard_disable";
+constexpr const char *MDM_DUAL_CARD_POLICY_FORBIDDEN = "true";
 constexpr const char *SIM_ACCOUNT_LOADED = "SIM_ACCOUNT_LOADED";
 constexpr const char *GCF_LAST_PLMN = "00101";
 constexpr const char *GCF_CUR_PLMN = "24681";
@@ -83,9 +85,16 @@ void CellularDataHandler::Init()
     dataSwitchSettings_->LoadSwitchValue();
     GetConfigurationFor5G();
     SetRilLinkBandwidths();
+    InitMdmPolicyWatcher();
 }
 
-CellularDataHandler::~CellularDataHandler() {}
+CellularDataHandler::~CellularDataHandler()
+{
+    if (mdmPolicyWatchFd_ >= 0) {
+        RemoveParameterWatcher(MDM_DUAL_CARD_FORBID_PROP, OnMdmPolicyChanged, this);
+        mdmPolicyWatchFd_ = -1;
+    }
+}
 
 bool CellularDataHandler::ReleaseNet(const NetRequest &request)
 {
@@ -552,6 +561,11 @@ bool CellularDataHandler::CheckCellularDataSlotId(sptr<ApnHolder> &apnHolder)
     CoreManagerInner &coreInner = CoreManagerInner::GetInstance();
     const int32_t defSlotId = coreInner.GetDefaultCellularDataSlotId();
     std::string apnType = apnHolder->GetApnType();
+    if (IsMdmForbiddenApnOnNonAnchorCard(apnType)) {
+        TELEPHONY_LOGI("Slot%{public}d: MDM policy forbid non-anchor card apn, type:%{public}s",
+            slotId_, apnType.c_str());
+        return false;
+    }
     if (defSlotId != slotId_ && !apnType.compare(DATA_CONTEXT_ROLE_INTERNAL_DEFAULT)) {
         TELEPHONY_LOGD("Slot%{public}d: internalDefault:%{public}d, current:%{public}d", slotId_, defSlotId, slotId_);
         return false;
@@ -777,6 +791,106 @@ void CellularDataHandler::AttemptEstablishDataConnection(sptr<ApnHolder> &apnHol
     }
     FinishTrace(HITRACE_TAG_OHOS);
     DelayedSingleton<CellularDataHiSysEvent>::GetInstance()->JudgingDataActivateTimeOut(slotId_, SWITCH_ON);
+}
+
+bool CellularDataHandler::IsMdmForbiddenApnOnNonAnchorCard(const std::string &apnType)
+{
+    if (!CellularDataUtils::IsMdmForbiddenApnType(apnType) ||
+        !CellularDataUtils::IsMdmDualCardForbidden()) {
+        return false;
+    }
+    return slotId_ != CellularDataUtils::GetMdmAnchorSlotId();
+}
+
+void CellularDataHandler::OnMdmPolicyChanged(const char *key, const char *value, void *context)
+{
+    if (context == nullptr || key == nullptr || value == nullptr) {
+        return;
+    }
+    auto *handler = static_cast<CellularDataHandler *>(context);
+    int32_t forbidden = (std::string(value) == MDM_DUAL_CARD_POLICY_FORBIDDEN)
+        ? MDM_POLICY_FORBIDDEN
+        : MDM_POLICY_RELEASED;
+    handler->SendEvent(CellularDataEventCode::MSG_MDM_DUAL_CARD_POLICY_CHANGED, forbidden, 0);
+}
+
+void CellularDataHandler::InitMdmPolicyWatcher()
+{
+    mdmPolicyWatchFd_ = WatchParameter(MDM_DUAL_CARD_FORBID_PROP, OnMdmPolicyChanged, this);
+    if (mdmPolicyWatchFd_ < 0) {
+        TELEPHONY_LOGE("Slot%{public}d: MDM watch policy prop failed", slotId_);
+    } else {
+        TELEPHONY_LOGI("Slot%{public}d: MDM policy watcher registered", slotId_);
+    }
+    if (CellularDataUtils::IsMdmDualCardForbidden()) {
+        SendEvent(CellularDataEventCode::MSG_MDM_DUAL_CARD_POLICY_CHANGED, MDM_POLICY_FORBIDDEN, 0);
+    }
+}
+
+void CellularDataHandler::HandleMdmPolicyChanged(const AppExecFwk::InnerEvent::Pointer &event)
+{
+    if (event == nullptr) {
+        return;
+    }
+    bool forbidden = (event->GetParam() == MDM_POLICY_FORBIDDEN);
+    CoreManagerInner &coreInner = CoreManagerInner::GetInstance();
+    const int32_t anchorSlotId = CellularDataUtils::GetMdmAnchorSlotId();
+    const int32_t defSlotId = coreInner.GetDefaultCellularDataSlotId();
+    TELEPHONY_LOGI("Slot%{public}d: MDM policy changed, forbidden:%{public}d anchor:%{public}d defaultSlot:%{public}d",
+        slotId_, forbidden, anchorSlotId, defSlotId);
+    if (IsVSimSlotId(slotId_)) {
+        return;
+    }
+    if (slotId_ == anchorSlotId) {
+        if (forbidden && defSlotId != anchorSlotId) {
+            bool hasSim = false;
+            if (coreInner.HasSimCard(anchorSlotId, hasSim) != TELEPHONY_ERR_SUCCESS || !hasSim) {
+                TELEPHONY_LOGE("Slot%{public}d: MDM anchor card not present, keep default slot:%{public}d",
+                    slotId_, defSlotId);
+                return;
+            }
+            int32_t result = coreInner.SetDefaultCellularDataSlotId(anchorSlotId);
+            TELEPHONY_LOGI("Slot%{public}d: MDM revert default slot to:%{public}d old:%{public}d result:%{public}d",
+                slotId_, anchorSlotId, defSlotId, result);
+        }
+        return;
+    }
+    if (forbidden) {
+        ClearMdmForbiddenConnections(DisConnectionReason::REASON_CLEAR_CONNECTION);
+    } else {
+        EstablishAllApnsIfConnectable();
+    }
+}
+
+void CellularDataHandler::ClearMdmForbiddenConnections(DisConnectionReason reason)
+{
+    if (apnManager_ == nullptr) {
+        TELEPHONY_LOGE("Slot%{public}d: MDM apnManager is null", slotId_);
+        return;
+    }
+    bool hasActiveConnection = false;
+    for (const sptr<ApnHolder> &apn : apnManager_->GetAllApnHolder()) {
+        if (apn == nullptr || !CellularDataUtils::IsMdmForbiddenApnType(apn->GetApnType())) {
+            continue;
+        }
+        TELEPHONY_LOGI("Slot%{public}d: MDM clear forbidden apn connection, type:%{public}s",
+            slotId_, apn->GetApnType().c_str());
+        if (apn->GetCellularDataStateMachine() != nullptr) {
+            hasActiveConnection = true;
+        }
+        ClearConnection(apn, reason);
+    }
+    if (!hasActiveConnection) {
+        TELEPHONY_LOGI("Slot%{public}d: MDM no active forbidden connection, skip stop detection", slotId_);
+        return;
+    }
+    if (connectionManager_ == nullptr) {
+        TELEPHONY_LOGE("Slot%{public}d: MDM connectionManager is null", slotId_);
+        return;
+    }
+    connectionManager_->StopStallDetectionTimer();
+    connectionManager_->EndNetStatistics();
+    ResetDataFlowType();
 }
 
 std::shared_ptr<CellularDataStateMachine> CellularDataHandler::FindIdleCellularDataConnection() const
@@ -1419,6 +1533,10 @@ void CellularDataHandler::ProcessEvent(const InnerEvent::Pointer &event)
         return;
     }
     uint32_t eventCode = event->GetInnerEventId();
+    if (eventCode == CellularDataEventCode::MSG_MDM_DUAL_CARD_POLICY_CHANGED) {
+        HandleMdmPolicyChanged(event);
+        return;
+    }
     std::map<uint32_t, Fun>::iterator it = eventIdMap_.find(eventCode);
     if (it != eventIdMap_.end()) {
         it->second(event);
