@@ -31,21 +31,25 @@ using namespace AppExecFwk;
 using namespace OHOS::EventFwk;
 constexpr int32_t SLOT_NUM_MAX = 3;
 constexpr int32_t EVENT_ID_MAX = 255;
-bool g_flag = false;
 
 void UpdateInActiveMachineFuzz(const uint8_t *data, size_t size)
 {
-    std::shared_ptr<StateMachineFuzzer> machine = std::make_shared<StateMachineFuzzer>();
-    if (machine == nullptr) {
-        return;
-    }
     FuzzedDataProvider fdp(data, size);
-    int32_t slotId = fdp.ConsumeIntegralInRange<uint32_t>(0, SLOT_NUM_MAX);
-    std::shared_ptr<CellularDataStateMachine> cellularMachine = machine->CreateCellularDataConnect(slotId);
+    int32_t slotId = fdp.ConsumeIntegralInRange<int32_t>(0, SLOT_NUM_MAX);
+    static std::vector<std::shared_ptr<StateMachineFuzzer>> machines(SLOT_NUM_MAX + 1);
+    static std::vector<std::shared_ptr<CellularDataStateMachine>> cellularMachines(SLOT_NUM_MAX + 1);
+    if (machines[slotId] == nullptr) {
+        machines[slotId] = std::make_shared<StateMachineFuzzer>();
+        cellularMachines[slotId] = machines[slotId]->CreateCellularDataConnect(slotId);
+        if (cellularMachines[slotId] == nullptr) {
+            return;
+        }
+        cellularMachines[slotId]->Init();
+    }
+    std::shared_ptr<CellularDataStateMachine> cellularMachine = cellularMachines[slotId];
     if (cellularMachine == nullptr) {
         return;
     }
-    cellularMachine->Init();
 
     auto inactive = std::make_shared<Inactive>(std::weak_ptr<CellularDataStateMachine>(cellularMachine), "Inactive");
     auto activating =
@@ -56,7 +60,7 @@ void UpdateInActiveMachineFuzz(const uint8_t *data, size_t size)
         return;
     }
 
-    std::int32_t intValue = fdp.ConsumeIntegralInRange<uint32_t>(0, EVENT_ID_MAX);
+    std::int32_t intValue = fdp.ConsumeIntegralInRange<int32_t>(0, EVENT_ID_MAX);
     std::unique_ptr<uint8_t> object = std::make_unique<uint8_t>(*data);
     if (object == nullptr) {
         return;
@@ -72,15 +76,12 @@ void UpdateInActiveMachineFuzz(const uint8_t *data, size_t size)
     activating->StateProcess(event);
 }
 
-void UpdateActiveMachineWithMyAPI(const uint8_t *data, size_t size)
+void UpdateInActiveMachineWithMyAPI(const uint8_t *data, size_t size)
 {
     if (data == nullptr || size == 0) {
         return;
     }
-    if (!g_flag) {
-        UpdateInActiveMachineFuzz(data, size);
-        g_flag = true;
-    }
+    UpdateInActiveMachineFuzz(data, size);
 }
 } // namespace OHOS
 
@@ -89,6 +90,6 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
     OHOS::AddDataTokenFuzzer token;
     /* Run your code on data */
-    OHOS::UpdateActiveMachineWithMyAPI(data, size);
+    OHOS::UpdateInActiveMachineWithMyAPI(data, size);
     return 0;
 }
