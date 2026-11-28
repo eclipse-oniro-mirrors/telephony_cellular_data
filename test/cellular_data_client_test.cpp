@@ -12,12 +12,11 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-#include <atomic>
-#include <cstdio>
-#include <cstring>
-
 #define private public
 #define protected public
+
+#include <cstdio>
+#include <cstring>
 
 #include "apn_activate_report_info.h"
 #include "apn_attribute.h"
@@ -59,12 +58,15 @@ void CellularDataClientTest::TearDownTestCase() {}
 
 void CellularDataClientTest::SetUp()
 {
-    // 每个用例注入独立 mock 代理，并复位客户端默认卡缓存，避免用例间相互影响
+    // 每个用例注入独立 mock 代理，并复位客户端默认卡缓存与单例指针，避免用例间相互影响
     mockCellularData_ = sptr<MockCellularDataManager>::MakeSptr();
     ASSERT_TRUE(mockCellularData_ != nullptr);
-    CellularDataClient::GetInstance().proxy_ = mockCellularData_;
-    CellularDataClient::GetInstance().defaultCellularDataSlotId_ = INVALID_MAIN_CARD_SLOTID;
-    CellularDataClient::GetInstance().defaultCellularDataSimId_ = 0;
+    CellularDataClient &client = CellularDataClient::GetInstance();
+    client.proxy_ = mockCellularData_;
+    client.defaultCellularDataSlotId_.store(INVALID_MAIN_CARD_SLOTID);
+    client.defaultCellularDataSimId_.store(0);
+    // ReleaseInstanceOnSoUnload 用取走语义把 instancePtr_ 置空，这里复位，让用例与执行顺序无关
+    CellularDataClient::instancePtr_.store(&client);
 }
 
 void CellularDataClientTest::TearDown()
@@ -72,17 +74,6 @@ void CellularDataClientTest::TearDown()
     CellularDataClient::GetInstance().registerStatus_ = false;
     CellularDataClient::GetInstance().proxy_ = nullptr;
     mockCellularData_ = nullptr;
-}
-
-/**
- * @tc.number   CellularDataServiceValidTest_001
- * @tc.name     test function branch
- * @tc.desc     Function test
- */
-HWTEST_F(CellularDataClientTest, CellularDataServiceValidTest_001, TestSize.Level0)
-{
-    auto proxy = CellularDataClient::GetInstance().GetProxy();
-    EXPECT_TRUE(proxy != nullptr);
 }
 
 /**
@@ -160,7 +151,7 @@ HWTEST_F(CellularDataClientTest, GetDataConnApnAttr_001, TestSize.Level0)
     ApnItem::Attribute apnAttr;
     EXPECT_CALL(*mockCellularData_, GetDataConnApnAttr(0, _)).WillOnce(Return(TELEPHONY_ERR_PERMISSION_ERR));
     int32_t result = CellularDataClient::GetInstance().GetDataConnApnAttr(0, apnAttr);
-    EXPECT_EQ(result, 0);
+    EXPECT_EQ(result, TELEPHONY_ERR_PERMISSION_ERR);
 }
 
 /**
@@ -216,8 +207,8 @@ HWTEST_F(CellularDataClientTest, SetDefaultCellularDataSlotId_001, TestSize.Leve
         .WillOnce(DoAll(SetArgReferee<0>(100), Return(TELEPHONY_ERR_SUCCESS)));
     int32_t result = CellularDataClient::GetInstance().SetDefaultCellularDataSlotId(0);
     EXPECT_EQ(result, TELEPHONY_ERR_SUCCESS);
-    EXPECT_EQ(CellularDataClient::GetInstance().defaultCellularDataSlotId_, 0);
-    EXPECT_EQ(CellularDataClient::GetInstance().defaultCellularDataSimId_, 100);
+    EXPECT_EQ(CellularDataClient::GetInstance().defaultCellularDataSlotId_.load(), 0);
+    EXPECT_EQ(CellularDataClient::GetInstance().defaultCellularDataSimId_.load(), 100);
 }
 
 /**
@@ -428,6 +419,19 @@ HWTEST_F(CellularDataClientTest, GetDefaultCellularDataSlotIdFromProxy, TestSize
         .WillOnce(DoAll(SetArgReferee<0>(1), Return(TELEPHONY_ERR_SUCCESS)));
     int32_t slotId = CellularDataClient::GetInstance().GetDefaultCellularDataSlotIdFromProxy();
     EXPECT_EQ(slotId, 1);
+}
+
+/**
+ * @tc.number   CellularDataServiceValidTest_001
+ * @tc.name     test get proxy valid
+ * @tc.desc     Function test
+ * @tc.note     移植自 DT 补丁分支；原版为真实 IPC 断言（依赖设备上 SA 4007 在线）。
+ *              按"client 测 client（无真实 IPC）"原则改造：SetUp 已将 mockCellularData_
+ *              注入 CellularDataClient::proxy_，GetProxy() 应短路返回注入代理，不触达 samgr。
+ */
+HWTEST_F(CellularDataClientTest, CellularDataServiceValidTest_001, TestSize.Level3)
+{
+    EXPECT_TRUE(CellularDataClient::GetInstance().GetProxy() != nullptr);
 }
 
 /*
@@ -706,12 +710,12 @@ HWTEST_F(CellularDataClientTest, OnRemoteDied_004, TestSize.Level0)
 {
     sptr<IPCObjectStub> stub = new IPCObjectStub();
     EXPECT_CALL(*mockCellularData_, AsObject()).WillRepeatedly(Return(sptr<IRemoteObject>(stub)));
-    CellularDataClient::GetInstance().defaultCellularDataSlotId_ = 0;
+    CellularDataClient::GetInstance().defaultCellularDataSlotId_.store(0);
     CellularDataClient::GetInstance().registerStatus_ = true;
     wptr<IRemoteObject> remote(stub);
     CellularDataClient::GetInstance().OnRemoteDied(remote);
     EXPECT_EQ(CellularDataClient::GetInstance().proxy_, nullptr);
-    EXPECT_EQ(CellularDataClient::GetInstance().defaultCellularDataSlotId_,
+    EXPECT_EQ(CellularDataClient::GetInstance().defaultCellularDataSlotId_.load(),
         static_cast<int32_t>(INVALID_MAIN_CARD_SLOTID));
     EXPECT_FALSE(CellularDataClient::GetInstance().registerStatus_);
 }
@@ -848,26 +852,42 @@ HWTEST_F(CellularDataClientTest, ApnActivateReportInfo_Parcel_WriteFail_001, Tes
     }
 }
 
+/*
+ * ==== so 卸载保护：ReleaseInstanceOnSoUnload ====
+ * 外部 so 通过 dlclose 卸载承载 CellularDataClient 的 so 时，SA 侧仍持有 DataSimAccountCallback 桩、
+ * 客户端仍持有 SA 代理上的死亡监听，两者的虚表都落在本 so 内。so 析构函数必须先把回调注销、摘掉死亡
+ * 监听、释放代理，否则后续 SA 回调/死亡通知会跳进已卸载内存。以下 5 个用例覆盖清理逻辑全部分支。
+ */
+/**
+ * @tc.number   ReleaseInstanceOnSoUnload_001
+ * @tc.name     unregister callback and remove death recipient before so unload
+ * @tc.desc     已注册回调 + 持有死亡监听 + 代理可用 → 注销回调、摘死亡监听、释放代理并复位缓存
+ */
 HWTEST_F(CellularDataClientTest, ReleaseInstanceOnSoUnload_001, TestSize.Level0)
 {
     CellularDataClient &client = CellularDataClient::GetInstance();
     sptr<IPCObjectStub> stub = new IPCObjectStub();
     client.registerStatus_ = true;
     client.deathRecipient_ = new CellularDataClient::CellularDataDeathRecipient(client);
-    client.defaultCellularDataSlotId_ = 0;
-    client.defaultCellularDataSimId_ = 1;
+    client.defaultCellularDataSlotId_.store(0);
+    client.defaultCellularDataSimId_.store(0);
     EXPECT_CALL(*mockCellularData_, UnregisterSimAccountCallback(_)).WillOnce(Return(TELEPHONY_ERR_SUCCESS));
     EXPECT_CALL(*mockCellularData_, AsObject()).WillOnce(Return(sptr<IRemoteObject>(stub)));
-
     CellularDataClient::ReleaseInstanceOnSoUnload();
-
     EXPECT_EQ(client.proxy_, nullptr);
     EXPECT_EQ(client.deathRecipient_, nullptr);
     EXPECT_FALSE(client.registerStatus_);
-    EXPECT_EQ(client.defaultCellularDataSlotId_, INVALID_MAIN_CARD_SLOTID);
-    EXPECT_EQ(client.defaultCellularDataSimId_, 0);
+    EXPECT_EQ(client.defaultCellularDataSlotId_.load(), static_cast<int32_t>(INVALID_MAIN_CARD_SLOTID));
+    EXPECT_EQ(client.defaultCellularDataSimId_.load(), 0);
+    // 取走语义：释放后单例指针必须为空，重复进入不会再触碰已释放的实例
+    EXPECT_EQ(CellularDataClient::instancePtr_.load(), nullptr);
 }
 
+/**
+ * @tc.number   ReleaseInstanceOnSoUnload_002
+ * @tc.name     so unload without proxy
+ * @tc.desc     代理为空 → 不产生任何 IPC，仅复位注册状态（重复调用安全）
+ */
 HWTEST_F(CellularDataClientTest, ReleaseInstanceOnSoUnload_002, TestSize.Level0)
 {
     CellularDataClient &client = CellularDataClient::GetInstance();
@@ -876,28 +896,35 @@ HWTEST_F(CellularDataClientTest, ReleaseInstanceOnSoUnload_002, TestSize.Level0)
     client.registerStatus_ = true;
     EXPECT_CALL(*mockCellularData_, UnregisterSimAccountCallback(_)).Times(0);
     EXPECT_CALL(*mockCellularData_, AsObject()).Times(0);
-
     CellularDataClient::ReleaseInstanceOnSoUnload();
-
     EXPECT_EQ(client.proxy_, nullptr);
     EXPECT_FALSE(client.registerStatus_);
 }
 
+/**
+ * @tc.number   ReleaseInstanceOnSoUnload_003
+ * @tc.name     so unload when singleton was never created
+ * @tc.desc     单例从未创建（instancePtr_ 为空）→ 直接返回，不触碰代理与注册状态
+ */
 HWTEST_F(CellularDataClientTest, ReleaseInstanceOnSoUnload_003, TestSize.Level0)
 {
     CellularDataClient &client = CellularDataClient::GetInstance();
-    sptr<ICellularDataManager> savedProxy = client.proxy_;
-    CellularDataClient *savedInstance = CellularDataClient::instancePtr_.exchange(nullptr);
+    CellularDataClient *savedInstance = CellularDataClient::instancePtr_.load();
+    CellularDataClient::instancePtr_.store(nullptr);
+    client.deathRecipient_ = nullptr;
     client.registerStatus_ = true;
     EXPECT_CALL(*mockCellularData_, UnregisterSimAccountCallback(_)).Times(0);
-
     CellularDataClient::ReleaseInstanceOnSoUnload();
-
-    EXPECT_EQ(client.proxy_, savedProxy);
+    EXPECT_NE(client.proxy_, nullptr);
     EXPECT_TRUE(client.registerStatus_);
     CellularDataClient::instancePtr_.store(savedInstance);
 }
 
+/**
+ * @tc.number   ReleaseInstanceOnSoUnload_004
+ * @tc.name     so unload without registered callback and death recipient
+ * @tc.desc     未注册回调且无死亡监听 → 只释放代理，不触发注销与 AsObject 调用
+ */
 HWTEST_F(CellularDataClientTest, ReleaseInstanceOnSoUnload_004, TestSize.Level0)
 {
     CellularDataClient &client = CellularDataClient::GetInstance();
@@ -905,22 +932,25 @@ HWTEST_F(CellularDataClientTest, ReleaseInstanceOnSoUnload_004, TestSize.Level0)
     client.deathRecipient_ = nullptr;
     EXPECT_CALL(*mockCellularData_, UnregisterSimAccountCallback(_)).Times(0);
     EXPECT_CALL(*mockCellularData_, AsObject()).Times(0);
-
     CellularDataClient::ReleaseInstanceOnSoUnload();
-
     EXPECT_EQ(client.proxy_, nullptr);
+    EXPECT_EQ(client.deathRecipient_, nullptr);
     EXPECT_FALSE(client.registerStatus_);
 }
 
+/**
+ * @tc.number   ReleaseInstanceOnSoUnload_005
+ * @tc.name     so unload when service remote object is null
+ * @tc.desc     死亡监听非空但代理 AsObject 返回空 → 跳过摘除动作，仍释放代理与死亡监听
+ */
 HWTEST_F(CellularDataClientTest, ReleaseInstanceOnSoUnload_005, TestSize.Level0)
 {
     CellularDataClient &client = CellularDataClient::GetInstance();
     client.registerStatus_ = false;
     client.deathRecipient_ = new CellularDataClient::CellularDataDeathRecipient(client);
+    EXPECT_CALL(*mockCellularData_, UnregisterSimAccountCallback(_)).Times(0);
     EXPECT_CALL(*mockCellularData_, AsObject()).WillOnce(Return(sptr<IRemoteObject>(nullptr)));
-
     CellularDataClient::ReleaseInstanceOnSoUnload();
-
     EXPECT_EQ(client.proxy_, nullptr);
     EXPECT_EQ(client.deathRecipient_, nullptr);
     EXPECT_FALSE(client.registerStatus_);

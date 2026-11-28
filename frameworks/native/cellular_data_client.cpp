@@ -23,27 +23,37 @@
 
 namespace OHOS {
 namespace Telephony {
-int32_t CellularDataClient::defaultCellularDataSlotId_ = INVALID_MAIN_CARD_SLOTID;
-int32_t CellularDataClient::defaultCellularDataSimId_ = 0;
-std::atomic<CellularDataClient *> CellularDataClient::instancePtr_ { nullptr };
+std::atomic<int32_t> CellularDataClient::defaultCellularDataSlotId_{INVALID_MAIN_CARD_SLOTID};
+std::atomic<int32_t> CellularDataClient::defaultCellularDataSimId_{0};
+std::atomic<CellularDataClient *> CellularDataClient::instancePtr_{nullptr};
 CellularDataClient::CellularDataClient()
 {
     if (callback_ == nullptr) {
         callback_ = new DataSimAccountCallback();
     }
-    instancePtr_.store(this, std::memory_order_release);
+    instancePtr_.store(this);
 }
 
 CellularDataClient::~CellularDataClient()
 {
-    ReleaseProxyOnSoUnload();
+    // State cleanup only. The unregister and the death recipient removal are IPC calls and belong
+    // to the so unload hook: on the dlclose path the hook has already done them, and during process
+    // exit the binder state is undefined, so a second IPC based cleanup here would only add risk.
+    // Clearing instancePtr_ keeps the hook from reaching a destroyed object if the singleton is
+    // ever changed to a static instance, where the destructor runs before the .fini_array hook.
+    CellularDataClient *expected = this;
+    instancePtr_.compare_exchange_strong(expected, nullptr);
+    defaultCellularDataSlotId_.store(INVALID_MAIN_CARD_SLOTID);
+    defaultCellularDataSimId_.store(0);
 }
 
 void CellularDataClient::ReleaseInstanceOnSoUnload()
 {
-    CellularDataClient *client = instancePtr_.load(std::memory_order_acquire);
+    // Take the pointer instead of just reading it, so that a second entry cannot reach an already
+    // released instance: the hook is idempotent and the release below happens at most once.
+    CellularDataClient *client = instancePtr_.exchange(nullptr);
     if (client == nullptr) {
-        TELEPHONY_LOGI("cellular data client is not created, no need to release");
+        TELEPHONY_LOGI("cellular data client is not created or already released, no need to release");
         return;
     }
     client->ReleaseProxyOnSoUnload();
@@ -69,9 +79,13 @@ void CellularDataClient::ReleaseProxyOnSoUnload()
     registerStatus_ = false;
     deathRecipient_ = nullptr;
     proxy_ = nullptr;
-    // Keep callback_ alive because the service may release its remote reference asynchronously.
-    defaultCellularDataSlotId_ = INVALID_MAIN_CARD_SLOTID;
-    defaultCellularDataSimId_ = 0;
+    defaultCellularDataSlotId_.store(INVALID_MAIN_CARD_SLOTID);
+    defaultCellularDataSimId_.store(0);
+    // callback_ is kept on purpose: the service side sends the stub reference decrement
+    // asynchronously, and deleting the stub after this so is unmapped would dispatch a virtual
+    // destructor into unmapped code. One leaked stub per unload is cheaper than that crash.
+    // The leak is bounded: callers load this so once per process and a dlopen/dlclose loop is not
+    // a supported usage, so at most one stub is left behind in a process lifetime.
 }
 
 void CellularDataClient::RemoveDeathRecipient()
@@ -86,9 +100,14 @@ void CellularDataClient::RemoveDeathRecipient()
     }
 }
 
+bool CellularDataClient::IsValidSlotIdLocal(int32_t slotId)
+{
+    return ((slotId >= DEFAULT_SIM_SLOT_ID) && (slotId < SIM_SLOT_COUNT + 1));
+}
+
 bool CellularDataClient::IsValidSlotId(int32_t slotId)
 {
-    return ((slotId >= DEFAULT_SIM_SLOT_ID) && (slotId < SIM_SLOT_COUNT));
+    return ((slotId >= DEFAULT_SIM_SLOT_ID) && (slotId <= SIM_SLOT_COUNT_MD));
 }
 
 sptr<ICellularDataManager> CellularDataClient::GetProxy()
@@ -98,8 +117,13 @@ sptr<ICellularDataManager> CellularDataClient::GetProxy()
         return proxy_;
     }
 
-    sptr<IRemoteObject> obj;
-    if (!IsCellularDataSysAbilityExist(obj)) {
+    sptr<ISystemAbilityManager> sam = SystemAbilityManagerClient::GetInstance().GetSystemAbilityManager();
+    if (sam == nullptr) {
+        TELEPHONY_LOGE("Failed to get system ability manager");
+        return nullptr;
+    }
+    sptr<IRemoteObject> obj = sam->CheckSystemAbility(TELEPHONY_CELLULAR_DATA_SYS_ABILITY_ID);
+    if (obj == nullptr) {
         TELEPHONY_LOGE("Failed to get cellular data service");
         return nullptr;
     }
@@ -134,8 +158,8 @@ void CellularDataClient::OnRemoteDied(const wptr<IRemoteObject> &remote)
     if ((serviceRemote != nullptr) && (serviceRemote == remote.promote())) {
         serviceRemote->RemoveDeathRecipient(deathRecipient_);
         proxy_ = nullptr;
-        defaultCellularDataSlotId_ = INVALID_MAIN_CARD_SLOTID;
-        defaultCellularDataSimId_ = 0;
+        defaultCellularDataSlotId_.store(INVALID_MAIN_CARD_SLOTID);
+        defaultCellularDataSimId_.store(0);
         registerStatus_ = false;
         TELEPHONY_LOGE("on remote died");
     }
@@ -182,8 +206,9 @@ void CellularDataClient::UnregisterSimAccountCallback()
 int32_t CellularDataClient::GetDefaultCellularDataSlotId()
 {
     RegisterSimAccountCallback();
-    if (IsValidSlotId(defaultCellularDataSlotId_) && registerStatus_) {
-        return defaultCellularDataSlotId_;
+    int32_t defaultSlotId = defaultCellularDataSlotId_.load();
+    if (IsValidSlotIdLocal(defaultSlotId) && registerStatus_) {
+        return defaultSlotId;
     }
     sptr<ICellularDataManager> proxy = GetProxy();
     if (proxy == nullptr) {
@@ -196,8 +221,8 @@ int32_t CellularDataClient::GetDefaultCellularDataSlotId()
         TELEPHONY_LOGE("GetDefaultCellularDataSlotId IPC error, %{public}d", ret);
         return ret;
     }
-    defaultCellularDataSlotId_ = slotId;
-    return defaultCellularDataSlotId_;
+    defaultCellularDataSlotId_.store(slotId);
+    return slotId;
 }
 
 int32_t CellularDataClient::GetDefaultCellularDataSlotIdFromProxy()
@@ -223,8 +248,9 @@ int32_t CellularDataClient::GetDefaultCellularDataSlotIdFromProxy()
 int32_t CellularDataClient::GetDefaultCellularDataSimId(int32_t &simId)
 {
     RegisterSimAccountCallback();
-    if (defaultCellularDataSimId_ > 0) {
-        simId = defaultCellularDataSimId_;
+    int32_t defaultSimId = defaultCellularDataSimId_.load();
+    if (defaultSimId > 0) {
+        simId = defaultSimId;
         return TELEPHONY_ERR_SUCCESS;
     }
     sptr<ICellularDataManager> proxy = GetProxy();
@@ -234,7 +260,7 @@ int32_t CellularDataClient::GetDefaultCellularDataSimId(int32_t &simId)
     }
     int32_t result = proxy->GetDefaultCellularDataSimId(simId);
     if (result == TELEPHONY_ERR_SUCCESS) {
-        defaultCellularDataSimId_ = simId;
+        defaultCellularDataSimId_.store(simId);
     }
     return result;
 }
@@ -249,11 +275,11 @@ int32_t CellularDataClient::SetDefaultCellularDataSlotId(int32_t slotId)
     }
     int32_t result = proxy->SetDefaultCellularDataSlotId(slotId);
     if (result == TELEPHONY_ERR_SUCCESS) {
-        defaultCellularDataSlotId_ = slotId;
+        defaultCellularDataSlotId_.store(slotId);
         int32_t simId = 0;
         int32_t ret = proxy->GetDefaultCellularDataSimId(simId);
         if (ret == TELEPHONY_ERR_SUCCESS) {
-            defaultCellularDataSimId_ = simId;
+            defaultCellularDataSimId_.store(simId);
         }
     }
     return result;
@@ -261,16 +287,18 @@ int32_t CellularDataClient::SetDefaultCellularDataSlotId(int32_t slotId)
 
 int32_t CellularDataClient::UpdateDefaultCellularDataSlotId()
 {
-    defaultCellularDataSlotId_ = INVALID_MAIN_CARD_SLOTID;
-    defaultCellularDataSimId_ = 0;
     sptr<ICellularDataManager> proxy = GetProxy();
     if (proxy == nullptr) {
         TELEPHONY_LOGE("proxy is null");
         return TELEPHONY_ERR_IPC_CONNECT_STUB_FAIL;
     }
-    proxy->GetDefaultCellularDataSlotId(defaultCellularDataSlotId_);
-    proxy->GetDefaultCellularDataSimId(defaultCellularDataSimId_);
-    return defaultCellularDataSlotId_;
+    int32_t slotId = INVALID_MAIN_CARD_SLOTID;
+    int32_t simId = 0;
+    proxy->GetDefaultCellularDataSlotId(slotId);
+    proxy->GetDefaultCellularDataSimId(simId);
+    defaultCellularDataSlotId_.store(slotId);
+    defaultCellularDataSimId_.store(simId);
+    return slotId;
 }
 
 int32_t CellularDataClient::EnableCellularData(bool enable)
@@ -468,21 +496,6 @@ int32_t CellularDataClient::InitCellularDataController(int32_t slotId)
     return proxy->InitCellularDataController(slotId);
 }
 
-bool CellularDataClient::IsCellularDataSysAbilityExist(sptr<IRemoteObject> &object) __attribute__((no_sanitize("cfi")))
-{
-    sptr<ISystemAbilityManager> sm = SystemAbilityManagerClient::GetInstance().GetSystemAbilityManager();
-    if (sm == nullptr) {
-        TELEPHONY_LOGE("IsCellularDataSysAbilityExist Get ISystemAbilityManager failed, no SystemAbilityManager");
-        return false;
-    }
-    object = sm->CheckSystemAbility(TELEPHONY_CELLULAR_DATA_SYS_ABILITY_ID);
-    if (object == nullptr) {
-        TELEPHONY_LOGE("No CesServiceAbility");
-        return false;
-    }
-    return true;
-}
-
 int32_t CellularDataClient::EstablishAllApnsIfConnectable(int32_t slotId)
 {
     sptr<ICellularDataManager> proxy = GetProxy();
@@ -654,9 +667,26 @@ int32_t CellularDataClient::GetActiveApnName(std::string &apnName)
         TELEPHONY_LOGE("proxy is null");
         return TELEPHONY_ERR_IPC_CONNECT_STUB_FAIL;
     }
+
     return proxy->GetActiveApnName(apnName);
 }
 
+/*
+ * Runs when this so is unloaded (dlclose of the so itself or of a so that depends on it).
+ * The cellular data service keeps a reference to the sim account callback stub created here, and
+ * this client keeps a death recipient registered on the service proxy. Both objects dispatch
+ * through vtables that live in this so, so anything that reaches them after the unload crashes the
+ * process. Unregister the callback and drop the proxy here, while the code is still mapped.
+ *
+ * Boundary of this protection, so nobody reads it as a full fix:
+ * 1. unregister only stops new dispatches; a notification the service already queued still reaches
+ *    the callback vtable after the unload;
+ * 2. a service thread that was blocked inside the callback when the unload started resumes into
+ *    unmapped code;
+ * 3. a service restart after the unload still crashes this process, because the IPC layer releases
+ *    its reference to the leaked stub through that stub's vtable.
+ * Callers must not touch this client after unload, and items 1 to 3 are tracked as follow-up work.
+ */
 namespace {
 __attribute__((destructor)) void CellularDataClientSoUnload()
 {

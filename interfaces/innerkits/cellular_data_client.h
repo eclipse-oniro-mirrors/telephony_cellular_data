@@ -17,7 +17,6 @@
 #define CELLULAR_DATA_CLIENT_H
 
 #include <atomic>
-
 #include <singleton.h>
 
 #include "data_sim_account_callback.h"
@@ -43,14 +42,6 @@ public:
      * @return Return 84082688 invalid parameter, 0 data enable success, others enable fail.
      */
     int32_t EnableCellularData(bool enable);
-
-    /**
-     * @brief Whether to enable intelligence switch
-     *
-     * @param enable Enable or not.
-     * @return Return 84082688 invalid parameter, 1 data enable success, 0 enable fail.
-     */
-    int32_t EnableIntelligenceSwitch(bool enable);
 
     /**
      * @brief Whether the cellular data user switch is enabled
@@ -87,6 +78,14 @@ public:
      * @return Returns error code.
      */
     int32_t IsCellularDataRoamingEnabled(int32_t slotId, bool &dataRoamingEnabled);
+
+    /**
+     * @brief Whether to enable intelligence switch
+     *
+     * @param enable Enable or not.
+     * @return Return 84082688 invalid parameter, 1 data enable success, 0 enable fail.
+     */
+    int32_t EnableIntelligenceSwitch(bool enable);
 
     /**
      * @brief Whether roaming switches are allowed
@@ -336,6 +335,16 @@ public:
      */
     int32_t GetActiveApnName(std::string &apnName);
 
+    /**
+     * @brief Release the service proxy and unregister the sim account callback before the so is unloaded.
+     *
+     * The sim account callback stub and the death recipient created by this client dispatch through
+     * vtables that live in this so. When the so is unloaded while the cellular data service still
+     * holds the callback, the next service side callback (or death notification) jumps into unmapped
+     * code and the process crashes. This is called from the so destructor, see
+     * CellularDataClientSoUnload() in cellular_data_client.cpp.
+     * Idempotent, and a no-op when the singleton was never created.
+     */
     static void ReleaseInstanceOnSoUnload();
 
 private:
@@ -356,8 +365,8 @@ private:
     void RegisterSimAccountCallback();
     void UnregisterSimAccountCallback();
     bool IsValidSlotId(int32_t slotId);
-    bool IsCellularDataSysAbilityExist(sptr<IRemoteObject> &object);
     void RemoveDeathRecipient();
+    bool IsValidSlotIdLocal(int32_t slotId);
     void ReleaseProxyOnSoUnload();
 
 private:
@@ -365,8 +374,11 @@ private:
     sptr<ICellularDataManager> proxy_ { nullptr };
     sptr<IRemoteObject::DeathRecipient> deathRecipient_ { nullptr };
     sptr<SimAccountCallback> callback_ { nullptr };
-    static int32_t defaultCellularDataSlotId_;
-    static int32_t defaultCellularDataSimId_;
+    static std::atomic<int32_t> defaultCellularDataSlotId_;
+    static std::atomic<int32_t> defaultCellularDataSimId_;
+    // Instance pointer handed to the so destructor. DelayedRefSingleton never deletes its instance,
+    // so the pointer is read directly instead of calling GetInstance() (which would create a proxy
+    // during unload).
     static std::atomic<CellularDataClient *> instancePtr_;
     bool registerStatus_ = false;
 };
