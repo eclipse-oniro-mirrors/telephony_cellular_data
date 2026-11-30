@@ -100,14 +100,9 @@ void CellularDataClient::RemoveDeathRecipient()
     }
 }
 
-bool CellularDataClient::IsValidSlotIdLocal(int32_t slotId)
-{
-    return ((slotId >= DEFAULT_SIM_SLOT_ID) && (slotId < SIM_SLOT_COUNT + 1));
-}
-
 bool CellularDataClient::IsValidSlotId(int32_t slotId)
 {
-    return ((slotId >= DEFAULT_SIM_SLOT_ID) && (slotId <= SIM_SLOT_COUNT_MD));
+    return ((slotId >= DEFAULT_SIM_SLOT_ID) && (slotId < SIM_SLOT_COUNT));
 }
 
 sptr<ICellularDataManager> CellularDataClient::GetProxy()
@@ -117,13 +112,8 @@ sptr<ICellularDataManager> CellularDataClient::GetProxy()
         return proxy_;
     }
 
-    sptr<ISystemAbilityManager> sam = SystemAbilityManagerClient::GetInstance().GetSystemAbilityManager();
-    if (sam == nullptr) {
-        TELEPHONY_LOGE("Failed to get system ability manager");
-        return nullptr;
-    }
-    sptr<IRemoteObject> obj = sam->CheckSystemAbility(TELEPHONY_CELLULAR_DATA_SYS_ABILITY_ID);
-    if (obj == nullptr) {
+    sptr<IRemoteObject> obj;
+    if (!IsCellularDataSysAbilityExist(obj)) {
         TELEPHONY_LOGE("Failed to get cellular data service");
         return nullptr;
     }
@@ -207,7 +197,7 @@ int32_t CellularDataClient::GetDefaultCellularDataSlotId()
 {
     RegisterSimAccountCallback();
     int32_t defaultSlotId = defaultCellularDataSlotId_.load();
-    if (IsValidSlotIdLocal(defaultSlotId) && registerStatus_) {
+    if (IsValidSlotId(defaultSlotId) && registerStatus_) {
         return defaultSlotId;
     }
     sptr<ICellularDataManager> proxy = GetProxy();
@@ -496,6 +486,21 @@ int32_t CellularDataClient::InitCellularDataController(int32_t slotId)
     return proxy->InitCellularDataController(slotId);
 }
 
+bool CellularDataClient::IsCellularDataSysAbilityExist(sptr<IRemoteObject> &object) __attribute__((no_sanitize("cfi")))
+{
+    sptr<ISystemAbilityManager> sm = SystemAbilityManagerClient::GetInstance().GetSystemAbilityManager();
+    if (sm == nullptr) {
+        TELEPHONY_LOGE("IsCellularDataSysAbilityExist Get ISystemAbilityManager failed, no SystemAbilityManager");
+        return false;
+    }
+    object = sm->CheckSystemAbility(TELEPHONY_CELLULAR_DATA_SYS_ABILITY_ID);
+    if (object == nullptr) {
+        TELEPHONY_LOGE("No CesServiceAbility");
+        return false;
+    }
+    return true;
+}
+
 int32_t CellularDataClient::EstablishAllApnsIfConnectable(int32_t slotId)
 {
     sptr<ICellularDataManager> proxy = GetProxy();
@@ -667,7 +672,6 @@ int32_t CellularDataClient::GetActiveApnName(std::string &apnName)
         TELEPHONY_LOGE("proxy is null");
         return TELEPHONY_ERR_IPC_CONNECT_STUB_FAIL;
     }
-
     return proxy->GetActiveApnName(apnName);
 }
 

@@ -44,6 +44,14 @@ public:
     int32_t EnableCellularData(bool enable);
 
     /**
+     * @brief Whether to enable intelligence switch
+     *
+     * @param enable Enable or not.
+     * @return Return 84082688 invalid parameter, 1 data enable success, 0 enable fail.
+     */
+    int32_t EnableIntelligenceSwitch(bool enable);
+
+    /**
      * @brief Whether the cellular data user switch is enabled
      *
      * @param dataEnabled Indicates the result of data enabled status.
@@ -78,14 +86,6 @@ public:
      * @return Returns error code.
      */
     int32_t IsCellularDataRoamingEnabled(int32_t slotId, bool &dataRoamingEnabled);
-
-    /**
-     * @brief Whether to enable intelligence switch
-     *
-     * @param enable Enable or not.
-     * @return Return 84082688 invalid parameter, 1 data enable success, 0 enable fail.
-     */
-    int32_t EnableIntelligenceSwitch(bool enable);
 
     /**
      * @brief Whether roaming switches are allowed
@@ -365,8 +365,8 @@ private:
     void RegisterSimAccountCallback();
     void UnregisterSimAccountCallback();
     bool IsValidSlotId(int32_t slotId);
+    bool IsCellularDataSysAbilityExist(sptr<IRemoteObject> &object);
     void RemoveDeathRecipient();
-    bool IsValidSlotIdLocal(int32_t slotId);
     void ReleaseProxyOnSoUnload();
 
 private:

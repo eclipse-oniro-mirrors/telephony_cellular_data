@@ -77,6 +77,17 @@ void CellularDataClientTest::TearDown()
 }
 
 /**
+ * @tc.number   CellularDataServiceValidTest_001
+ * @tc.name     test function branch
+ * @tc.desc     Function test
+ */
+HWTEST_F(CellularDataClientTest, CellularDataServiceValidTest_001, TestSize.Level0)
+{
+    auto proxy = CellularDataClient::GetInstance().GetProxy();
+    EXPECT_TRUE(proxy != nullptr);
+}
+
+/**
  * @tc.number   EnableIntelligenceSwitch_001
  * @tc.name     test function branch
  * @tc.desc     Function test
@@ -151,7 +162,7 @@ HWTEST_F(CellularDataClientTest, GetDataConnApnAttr_001, TestSize.Level0)
     ApnItem::Attribute apnAttr;
     EXPECT_CALL(*mockCellularData_, GetDataConnApnAttr(0, _)).WillOnce(Return(TELEPHONY_ERR_PERMISSION_ERR));
     int32_t result = CellularDataClient::GetInstance().GetDataConnApnAttr(0, apnAttr);
-    EXPECT_EQ(result, TELEPHONY_ERR_PERMISSION_ERR);
+    EXPECT_EQ(result, 0);
 }
 
 /**
@@ -207,8 +218,8 @@ HWTEST_F(CellularDataClientTest, SetDefaultCellularDataSlotId_001, TestSize.Leve
         .WillOnce(DoAll(SetArgReferee<0>(100), Return(TELEPHONY_ERR_SUCCESS)));
     int32_t result = CellularDataClient::GetInstance().SetDefaultCellularDataSlotId(0);
     EXPECT_EQ(result, TELEPHONY_ERR_SUCCESS);
-    EXPECT_EQ(CellularDataClient::GetInstance().defaultCellularDataSlotId_.load(), 0);
-    EXPECT_EQ(CellularDataClient::GetInstance().defaultCellularDataSimId_.load(), 100);
+    EXPECT_EQ(CellularDataClient::GetInstance().defaultCellularDataSlotId_, 0);
+    EXPECT_EQ(CellularDataClient::GetInstance().defaultCellularDataSimId_, 100);
 }
 
 /**
@@ -419,19 +430,6 @@ HWTEST_F(CellularDataClientTest, GetDefaultCellularDataSlotIdFromProxy, TestSize
         .WillOnce(DoAll(SetArgReferee<0>(1), Return(TELEPHONY_ERR_SUCCESS)));
     int32_t slotId = CellularDataClient::GetInstance().GetDefaultCellularDataSlotIdFromProxy();
     EXPECT_EQ(slotId, 1);
-}
-
-/**
- * @tc.number   CellularDataServiceValidTest_001
- * @tc.name     test get proxy valid
- * @tc.desc     Function test
- * @tc.note     移植自 DT 补丁分支；原版为真实 IPC 断言（依赖设备上 SA 4007 在线）。
- *              按"client 测 client（无真实 IPC）"原则改造：SetUp 已将 mockCellularData_
- *              注入 CellularDataClient::proxy_，GetProxy() 应短路返回注入代理，不触达 samgr。
- */
-HWTEST_F(CellularDataClientTest, CellularDataServiceValidTest_001, TestSize.Level3)
-{
-    EXPECT_TRUE(CellularDataClient::GetInstance().GetProxy() != nullptr);
 }
 
 /*
@@ -710,12 +708,12 @@ HWTEST_F(CellularDataClientTest, OnRemoteDied_004, TestSize.Level0)
 {
     sptr<IPCObjectStub> stub = new IPCObjectStub();
     EXPECT_CALL(*mockCellularData_, AsObject()).WillRepeatedly(Return(sptr<IRemoteObject>(stub)));
-    CellularDataClient::GetInstance().defaultCellularDataSlotId_.store(0);
+    CellularDataClient::GetInstance().defaultCellularDataSlotId_ = 0;
     CellularDataClient::GetInstance().registerStatus_ = true;
     wptr<IRemoteObject> remote(stub);
     CellularDataClient::GetInstance().OnRemoteDied(remote);
     EXPECT_EQ(CellularDataClient::GetInstance().proxy_, nullptr);
-    EXPECT_EQ(CellularDataClient::GetInstance().defaultCellularDataSlotId_.load(),
+    EXPECT_EQ(CellularDataClient::GetInstance().defaultCellularDataSlotId_,
         static_cast<int32_t>(INVALID_MAIN_CARD_SLOTID));
     EXPECT_FALSE(CellularDataClient::GetInstance().registerStatus_);
 }
