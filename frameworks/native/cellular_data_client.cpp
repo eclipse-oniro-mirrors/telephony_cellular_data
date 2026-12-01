@@ -25,17 +25,67 @@ namespace OHOS {
 namespace Telephony {
 std::atomic<int32_t> CellularDataClient::defaultCellularDataSlotId_{INVALID_MAIN_CARD_SLOTID};
 std::atomic<int32_t> CellularDataClient::defaultCellularDataSimId_{0};
+std::atomic<CellularDataClient *> CellularDataClient::instancePtr_{nullptr};
 CellularDataClient::CellularDataClient()
 {
     if (callback_ == nullptr) {
         callback_ = new DataSimAccountCallback();
     }
+    instancePtr_.store(this);
 }
 
 CellularDataClient::~CellularDataClient()
 {
-    UnregisterSimAccountCallback();
-    RemoveDeathRecipient();
+    // State cleanup only. The unregister and the death recipient removal are IPC calls and belong
+    // to the so unload hook: on the dlclose path the hook has already done them, and during process
+    // exit the binder state is undefined, so a second IPC based cleanup here would only add risk.
+    // Clearing instancePtr_ keeps the hook from reaching a destroyed object if the singleton is
+    // ever changed to a static instance, where the destructor runs before the .fini_array hook.
+    CellularDataClient *expected = this;
+    instancePtr_.compare_exchange_strong(expected, nullptr);
+    defaultCellularDataSlotId_.store(INVALID_MAIN_CARD_SLOTID);
+    defaultCellularDataSimId_.store(0);
+}
+
+void CellularDataClient::ReleaseInstanceOnSoUnload()
+{
+    // Take the pointer instead of just reading it, so that a second entry cannot reach an already
+    // released instance: the hook is idempotent and the release below happens at most once.
+    CellularDataClient *client = instancePtr_.exchange(nullptr);
+    if (client == nullptr) {
+        TELEPHONY_LOGI("cellular data client is not created or already released, no need to release");
+        return;
+    }
+    client->ReleaseProxyOnSoUnload();
+}
+
+void CellularDataClient::ReleaseProxyOnSoUnload()
+{
+    std::lock_guard<std::mutex> lock(mutexProxy_);
+    sptr<ICellularDataManager> proxy = proxy_;
+    if (proxy != nullptr) {
+        if (registerStatus_ && callback_ != nullptr) {
+            int32_t ret = proxy->UnregisterSimAccountCallback(callback_);
+            TELEPHONY_LOGI("unregister sim account callback before so unload, ret:%{public}d", ret);
+        }
+        if (deathRecipient_ != nullptr) {
+            sptr<IRemoteObject> serviceRemote = proxy->AsObject();
+            if (serviceRemote != nullptr) {
+                serviceRemote->RemoveDeathRecipient(deathRecipient_);
+                TELEPHONY_LOGI("remove death recipient before so unload");
+            }
+        }
+    }
+    registerStatus_ = false;
+    deathRecipient_ = nullptr;
+    proxy_ = nullptr;
+    defaultCellularDataSlotId_.store(INVALID_MAIN_CARD_SLOTID);
+    defaultCellularDataSimId_.store(0);
+    // callback_ is kept on purpose: the service side sends the stub reference decrement
+    // asynchronously, and deleting the stub after this so is unmapped would dispatch a virtual
+    // destructor into unmapped code. One leaked stub per unload is cheaper than that crash.
+    // The leak is bounded: callers load this so once per process and a dlopen/dlclose loop is not
+    // a supported usage, so at most one stub is left behind in a process lifetime.
 }
 
 void CellularDataClient::RemoveDeathRecipient()
@@ -624,5 +674,28 @@ int32_t CellularDataClient::GetActiveApnName(std::string &apnName)
     }
     return proxy->GetActiveApnName(apnName);
 }
+
+/*
+ * Runs when this so is unloaded (dlclose of the so itself or of a so that depends on it).
+ * The cellular data service keeps a reference to the sim account callback stub created here, and
+ * this client keeps a death recipient registered on the service proxy. Both objects dispatch
+ * through vtables that live in this so, so anything that reaches them after the unload crashes the
+ * process. Unregister the callback and drop the proxy here, while the code is still mapped.
+ *
+ * Boundary of this protection, so nobody reads it as a full fix:
+ * 1. unregister only stops new dispatches; a notification the service already queued still reaches
+ *    the callback vtable after the unload;
+ * 2. a service thread that was blocked inside the callback when the unload started resumes into
+ *    unmapped code;
+ * 3. a service restart after the unload still crashes this process, because the IPC layer releases
+ *    its reference to the leaked stub through that stub's vtable.
+ * Callers must not touch this client after unload, and items 1 to 3 are tracked as follow-up work.
+ */
+namespace {
+__attribute__((destructor)) void CellularDataClientSoUnload()
+{
+    CellularDataClient::ReleaseInstanceOnSoUnload();
+}
+} // namespace
 } // namespace Telephony
 } // namespace OHOS

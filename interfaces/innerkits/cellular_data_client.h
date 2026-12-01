@@ -335,6 +335,18 @@ public:
      */
     int32_t GetActiveApnName(std::string &apnName);
 
+    /**
+     * @brief Release the service proxy and unregister the sim account callback before the so is unloaded.
+     *
+     * The sim account callback stub and the death recipient created by this client dispatch through
+     * vtables that live in this so. When the so is unloaded while the cellular data service still
+     * holds the callback, the next service side callback (or death notification) jumps into unmapped
+     * code and the process crashes. This is called from the so destructor, see
+     * CellularDataClientSoUnload() in cellular_data_client.cpp.
+     * Idempotent, and a no-op when the singleton was never created.
+     */
+    static void ReleaseInstanceOnSoUnload();
+
 private:
     class CellularDataDeathRecipient : public IRemoteObject::DeathRecipient {
     public:
@@ -355,6 +367,7 @@ private:
     bool IsValidSlotId(int32_t slotId);
     bool IsCellularDataSysAbilityExist(sptr<IRemoteObject> &object);
     void RemoveDeathRecipient();
+    void ReleaseProxyOnSoUnload();
 
 private:
     std::mutex mutexProxy_;
@@ -363,6 +376,10 @@ private:
     sptr<SimAccountCallback> callback_ { nullptr };
     static std::atomic<int32_t> defaultCellularDataSlotId_;
     static std::atomic<int32_t> defaultCellularDataSimId_;
+    // Instance pointer handed to the so destructor. DelayedRefSingleton never deletes its instance,
+    // so the pointer is read directly instead of calling GetInstance() (which would create a proxy
+    // during unload).
+    static std::atomic<CellularDataClient *> instancePtr_;
     bool registerStatus_ = false;
 };
 } // namespace Telephony
