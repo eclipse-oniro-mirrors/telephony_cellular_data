@@ -486,9 +486,8 @@ int32_t CellularDataService::SetDefaultCellularDataSlotId(const int32_t slotId)
     if (!TelephonyPermission::CheckPermission(Permission::SET_TELEPHONY_STATE)) {
         return TELEPHONY_ERR_PERMISSION_ERR;
     }
-    int32_t internalSlotId = GetInternalSlotIdForDefaultData(slotId);
     if (CellularDataUtils::IsMdmDualCardForbidden() &&
-        internalSlotId != CellularDataUtils::GetMdmAnchorSlotId()) {
+        slotId != CellularDataUtils::GetMdmAnchorSlotId()) {
         TELEPHONY_LOGE("MDM policy forbids switching default cellular data slot to slot%{public}d",
             slotId);
         return TELEPHONY_ERR_POLICY_DISABLED;
