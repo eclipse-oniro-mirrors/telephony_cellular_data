@@ -1308,8 +1308,6 @@ HWTEST_F(CellularDataServiceTest, SetDefaultCellularDataSlotId_MdmPolicy_001, Te
     std::shared_ptr<MockSimManager> mockSimPtr(mockSim);
     CoreManagerInner::GetInstance().simManager_ = mockSimPtr;
     EXPECT_CALL(*mockSim, GetPrimarySlotId(_)).WillRepeatedly(DoAll(SetArgReferee<0>(0), Return(0)));
-    EXPECT_CALL(*mockSim, GetInternalSlotIdForDefaultData(_)).WillRepeatedly(
-        Invoke([](int32_t slotId) { return slotId; }));
     std::string origPolicy = system::GetParameter("persist.edm.switch_datacard_disable", "false");
     system::SetParameter("persist.edm.switch_datacard_disable", "true");
     EXPECT_EQ(service->SetDefaultCellularDataSlotId(1), TELEPHONY_ERR_POLICY_DISABLED);
