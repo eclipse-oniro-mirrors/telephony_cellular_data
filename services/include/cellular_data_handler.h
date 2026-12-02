@@ -104,6 +104,11 @@ private:
     bool IsMultiDefaultApn(const sptr<ApnHolder> &apnHolder);
     bool CheckMultiApnState(sptr<ApnHolder> &apnHolder);
     void AttemptEstablishDataConnection(sptr<ApnHolder> &apnHolder);
+    bool IsMdmForbiddenApnOnNonAnchorCard(const std::string &apnType);
+    void InitMdmPolicyWatcher();
+    static void OnMdmPolicyChanged(const char *key, const char *value, void *context);
+    void HandleMdmPolicyChanged(const AppExecFwk::InnerEvent::Pointer &event);
+    void ClearMdmForbiddenConnections(DisConnectionReason reason);
     bool EstablishDataConnection(sptr<ApnHolder> &apnHolder, int32_t radioTech);
     void RadioPsConnectionAttached(const AppExecFwk::InnerEvent::Pointer &event);
     void RoamingStateOn(const AppExecFwk::InnerEvent::Pointer &event);
@@ -240,6 +245,7 @@ private:
     uint64_t defaultApnActTime_ = 0;
     uint64_t internalApnActTime_ = 0;
     int32_t retryCreateApnTimes_ = 0;
+    int mdmPolicyWatchFd_ = -1;
 
     using Fun = std::function<void(const AppExecFwk::InnerEvent::Pointer &event)>;
     std::map<uint32_t, Fun> eventIdMap_ {

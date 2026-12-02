@@ -1287,5 +1287,61 @@ HWTEST_F(CellularDataServiceTest, Dump_FdVariants_001, TestSize.Level1)
     std::vector<std::u16string> emptyArgs;
     EXPECT_EQ(service->Dump(1, emptyArgs), TELEPHONY_ERR_SUCCESS);
 }
+
+/**
+ * @tc.number   SetDefaultCellularDataSlotId_MdmPolicy_001
+ * @tc.name     MDM dual card policy gates default slot switching
+ * @tc.desc     Function test
+ */
+HWTEST_F(CellularDataServiceTest, SetDefaultCellularDataSlotId_MdmPolicy_001, TestSize.Level1)
+{
+    auto permissionMock = MockTelephonyPermission::GetOrCreateMockTelephonyPermission();
+    // A) 非系统应用 → ILLEGAL_USE_OF_SYSTEM_API
+    ON_CALL(*permissionMock, CheckCallerIsSystemApp()).WillByDefault(Return(false));
+    EXPECT_EQ(service->SetDefaultCellularDataSlotId(1), TELEPHONY_ERR_ILLEGAL_USE_OF_SYSTEM_API);
+    // B) 系统应用 + 权限放行 + 策略生效 + 目标(1)≠锚点(0) → POLICY_DISABLED
+    ON_CALL(*permissionMock, CheckCallerIsSystemApp()).WillByDefault(Return(true));
+    ON_CALL(*permissionMock, CheckPermission(Eq(std::string(Permission::SET_TELEPHONY_STATE))))
+        .WillByDefault(Return(true));
+    auto origSimManager = CoreManagerInner::GetInstance().simManager_;
+    auto mockSim = new MockSimManager();
+    std::shared_ptr<MockSimManager> mockSimPtr(mockSim);
+    CoreManagerInner::GetInstance().simManager_ = mockSimPtr;
+    EXPECT_CALL(*mockSim, GetPrimarySlotId(_)).WillRepeatedly(DoAll(SetArgReferee<0>(0), Return(0)));
+    std::string origPolicy = system::GetParameter("persist.edm.switch_datacard_disable", "false");
+    system::SetParameter("persist.edm.switch_datacard_disable", "true");
+    EXPECT_EQ(service->SetDefaultCellularDataSlotId(1), TELEPHONY_ERR_POLICY_DISABLED);
+    // C) 策略生效 + 目标(0)==锚点(0) → 过闸（回切方向放行），无 SIM → NO_SIM_CARD
+    EXPECT_CALL(*mockSim, HasSimCard(_, _)).WillRepeatedly(DoAll(SetArgReferee<1>(false), Return(0)));
+    EXPECT_EQ(service->SetDefaultCellularDataSlotId(0), TELEPHONY_ERR_NO_SIM_CARD);
+    // D) 策略释放 → 恢复正常判定（目标 1 过闸，无 SIM → NO_SIM_CARD）
+    system::SetParameter("persist.edm.switch_datacard_disable", "false");
+    EXPECT_EQ(service->SetDefaultCellularDataSlotId(1), TELEPHONY_ERR_NO_SIM_CARD);
+    system::SetParameter("persist.edm.switch_datacard_disable", origPolicy);
+    CoreManagerInner::GetInstance().simManager_ = origSimManager;
+    ON_CALL(*permissionMock, CheckCallerIsSystemApp()).WillByDefault(Return(false));
+}
+
+/**
+ * @tc.number   EnableIntelligenceSwitch_MdmPolicy_001
+ * @tc.name     MDM dual card policy forbids intelligence switch
+ * @tc.desc     Function test
+ */
+HWTEST_F(CellularDataServiceTest, EnableIntelligenceSwitch_MdmPolicy_001, TestSize.Level1)
+{
+    auto permissionMock = MockTelephonyPermission::GetOrCreateMockTelephonyPermission();
+    // A) 非系统应用 → ILLEGAL_USE_OF_SYSTEM_API
+    ON_CALL(*permissionMock, CheckCallerIsSystemApp()).WillByDefault(Return(false));
+    EXPECT_EQ(service->EnableIntelligenceSwitch(true), TELEPHONY_ERR_ILLEGAL_USE_OF_SYSTEM_API);
+    // B) 系统应用 + 权限放行 + 策略生效 → POLICY_DISABLED
+    ON_CALL(*permissionMock, CheckCallerIsSystemApp()).WillByDefault(Return(true));
+    ON_CALL(*permissionMock, CheckPermission(Eq(std::string(Permission::SET_TELEPHONY_STATE))))
+        .WillByDefault(Return(true));
+    std::string origPolicy = system::GetParameter("persist.edm.switch_datacard_disable", "false");
+    system::SetParameter("persist.edm.switch_datacard_disable", "true");
+    EXPECT_EQ(service->EnableIntelligenceSwitch(true), TELEPHONY_ERR_POLICY_DISABLED);
+    system::SetParameter("persist.edm.switch_datacard_disable", origPolicy);
+    ON_CALL(*permissionMock, CheckCallerIsSystemApp()).WillByDefault(Return(false));
+}
 } // namespace Telephony
 } // namespace OHOS

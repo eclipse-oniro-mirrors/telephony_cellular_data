@@ -183,6 +183,10 @@ int32_t CellularDataService::EnableIntelligenceSwitch(bool enable)
             slotId, enable, CellularDataErrorCode::DATA_ERROR_PERMISSION_ERROR, Permission::SET_TELEPHONY_STATE);
         return TELEPHONY_ERR_PERMISSION_ERR;
     }
+    if (CellularDataUtils::IsMdmDualCardForbidden()) {
+        TELEPHONY_LOGE("MDM policy forbids intelligence switch");
+        return TELEPHONY_ERR_POLICY_DISABLED;
+    }
     std::shared_ptr<CellularDataController> cellularDataController = GetCellularDataController(DEFAULT_SIM_SLOT_ID);
     if (cellularDataController == nullptr) {
         TELEPHONY_LOGE("cellularDataControllers is null, slotId=%{public}d", DEFAULT_SIM_SLOT_ID);
@@ -481,6 +485,12 @@ int32_t CellularDataService::SetDefaultCellularDataSlotId(const int32_t slotId)
     }
     if (!TelephonyPermission::CheckPermission(Permission::SET_TELEPHONY_STATE)) {
         return TELEPHONY_ERR_PERMISSION_ERR;
+    }
+    if (CellularDataUtils::IsMdmDualCardForbidden() &&
+        slotId != CellularDataUtils::GetMdmAnchorSlotId()) {
+        TELEPHONY_LOGE("MDM policy forbids switching default cellular data slot to slot%{public}d",
+            slotId);
+        return TELEPHONY_ERR_POLICY_DISABLED;
     }
     bool hasSim = false;
     CoreManagerInner::GetInstance().HasSimCard(slotId, hasSim);
