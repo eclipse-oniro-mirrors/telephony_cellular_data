@@ -62,7 +62,7 @@ void DataSwitchSettingsFuzzTest(const uint8_t *data, size_t size)
     settings->QueryUserDataStatus(dataEnabled);
     settings->QueryUserDataRoamingStatus(dataRoamingEnabled);
     settings->QueryIntelligenceSwitchStatus(switchEnabled);
-    settings->QueryAnySimDetectedStatus(simDetected);
+    settings->QueryAnySimDetectedStatus();
     settings->GetLastQryRet();
 }
 
