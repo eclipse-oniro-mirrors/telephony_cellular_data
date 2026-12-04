@@ -98,7 +98,10 @@
             ],
             "test": [
                 "//base/telephony/cellular_data/test:unittest",
-                "//base/telephony/cellular_data/test/fuzztest:fuzztest"
+                "//base/telephony/cellular_data/test/fuzztest:fuzztest",
+                "//base/telephony/cellular_data/test/fuzztest/apnmanager_fuzzer:fuzztest",
+                "//base/telephony/cellular_data/test/fuzztest/dataswitchsettings_fuzzer:fuzztest",
+                "//base/telephony/cellular_data/test/fuzztest/trafficmanagement_fuzzer:fuzztest"
             ]
         }
     }
