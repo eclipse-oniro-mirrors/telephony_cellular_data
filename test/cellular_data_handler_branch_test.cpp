@@ -312,6 +312,7 @@ HWTEST_F(CellularDataHandlerBranchTest, HandleSimStateChanged, Function | Medium
 
     SimState simState = SimState::SIM_STATE_READY;
     std::u16string iccId = u"iccId";
+    EXPECT_CALL(*mockSimManager, GetSimId(_)).Times(AtLeast(0));
     EXPECT_CALL(*mockSimManager, GetSimState(_, _)).WillOnce(DoAll(SetArgReferee<1>(simState), Return(0)));
     EXPECT_CALL(*mockSimManager, GetSimIccId(_, _)).WillOnce(DoAll(SetArgReferee<1>(iccId), Return(0)));
     cellularDataHandler_->HandleSimStateChanged();

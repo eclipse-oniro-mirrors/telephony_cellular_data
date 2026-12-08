@@ -1662,5 +1662,104 @@ HWTEST_F(CellularDataHandlerTest, UnRegisterDataSettingObserver_002, Function | 
     SUCCEED();
 }
 
+/**
+ * @tc.number: CellularDataHandler_HandleSimAccountLoaded_RetryInvalidSimId
+ * @tc.name: Test HandleSimAccountLoaded arms the retry timer when the simId is invalid
+ * @tc.desc: Hot-swap window: registration fails with an invalid simId, so the load sim account retry must be armed
+ */
+HWTEST_F(CellularDataHandlerTest, HandleSimAccountLoaded_RetryInvalidSimId, Function | MediumTest | Level3)
+{
+    auto mockSim = std::make_shared<MockSimManager>();
+    ON_CALL(*mockSim, GetSimId(_)).WillByDefault(Return(0)); // INVALID_SIM_ID
+    ON_CALL(*mockSim, GetSimIccId(_, _)).WillByDefault(Return(0));
+    ON_CALL(*mockSim, GetOperatorConfigs(_, _)).WillByDefault(Return(0));
+    ON_CALL(*mockSim, GetSimOperatorNumeric(_, _)).WillByDefault(Return(0));
+    ON_CALL(*mockSim, IsCTSimCard(_, _)).WillByDefault(Return(false));
+    ON_CALL(*mockSim, GetDefaultCellularDataSlotId()).WillByDefault(Return(0));
+    ScopedSetter<std::shared_ptr<ISimManager>> simGuard(CoreManagerInner::GetInstance().simManager_, mockSim);
+    auto cellularDataHandler = TestAsyncUtils::MakeDrainedHandler(0);
+    cellularDataHandler->Init();
+    cellularDataHandler->isSimAccountLoaded_ = true;
+    cellularDataHandler->RemoveEvent(RadioEvent::RADIO_SIM_ACCOUNT_LOADED);
+    cellularDataHandler->RemoveEvent(CellularDataEventCode::MSG_RETRY_TO_LOAD_SIM_ACCOUNT);
+    cellularDataHandler->HandleSimAccountLoaded();
+    EXPECT_FALSE(cellularDataHandler->isSimAccountLoaded_);
+    EXPECT_TRUE(cellularDataHandler->HasInnerEvent(CellularDataEventCode::MSG_RETRY_TO_LOAD_SIM_ACCOUNT));
+    cellularDataHandler->StopLoadSimAccountTimer();
+}
+
+/**
+ * @tc.number: CellularDataHandler_CheckAndRecoverSimAccount_AlreadyLoaded
+ * @tc.name: Test CheckAndRecoverSimAccount keeps the pending retry when the account is already loaded
+ * @tc.desc: isSimAccountLoaded_ true must early-return and leave the retry timer untouched
+ */
+HWTEST_F(CellularDataHandlerTest, CheckAndRecoverSimAccount_AlreadyLoaded, Function | MediumTest | Level3)
+{
+    auto mockSim = std::make_shared<MockSimManager>();
+    ON_CALL(*mockSim, GetSimId(_)).WillByDefault(Return(1));
+    ScopedSetter<std::shared_ptr<ISimManager>> simGuard(CoreManagerInner::GetInstance().simManager_, mockSim);
+    auto cellularDataHandler = TestAsyncUtils::MakeDrainedHandler(0);
+    cellularDataHandler->Init();
+    cellularDataHandler->isSimAccountLoaded_ = true;
+    cellularDataHandler->SendEvent(CellularDataEventCode::MSG_RETRY_TO_LOAD_SIM_ACCOUNT, 1, LOAD_RETRY_DELAY_TIME);
+    ASSERT_TRUE(cellularDataHandler->HasInnerEvent(CellularDataEventCode::MSG_RETRY_TO_LOAD_SIM_ACCOUNT));
+    cellularDataHandler->CheckAndRecoverSimAccount();
+    EXPECT_TRUE(cellularDataHandler->HasInnerEvent(CellularDataEventCode::MSG_RETRY_TO_LOAD_SIM_ACCOUNT));
+    // A pending RADIO_SIM_ACCOUNT_LOADED event must also early-return (second operand of the guard).
+    cellularDataHandler->isSimAccountLoaded_ = false;
+    auto radioEvent = AppExecFwk::InnerEvent::Get(RadioEvent::RADIO_SIM_ACCOUNT_LOADED);
+    cellularDataHandler->SendEvent(radioEvent, 5000);
+    ASSERT_TRUE(cellularDataHandler->HasInnerEvent(RadioEvent::RADIO_SIM_ACCOUNT_LOADED));
+    cellularDataHandler->CheckAndRecoverSimAccount();
+    // early-return leaves the pending radio event untouched
+    EXPECT_TRUE(cellularDataHandler->HasInnerEvent(RadioEvent::RADIO_SIM_ACCOUNT_LOADED));
+    cellularDataHandler->RemoveEvent(RadioEvent::RADIO_SIM_ACCOUNT_LOADED);
+    cellularDataHandler->StopLoadSimAccountTimer();
+}
+
+/**
+ * @tc.number: CellularDataHandler_CheckAndRecoverSimAccount_InvalidSimId
+ * @tc.name: Test CheckAndRecoverSimAccount arms the retry when the simId is still invalid
+ * @tc.desc: Hot-swap race window: the simId is not ready yet, so a delayed retry must be armed
+ */
+HWTEST_F(CellularDataHandlerTest, CheckAndRecoverSimAccount_InvalidSimId, Function | MediumTest | Level3)
+{
+    auto mockSim = std::make_shared<MockSimManager>();
+    ON_CALL(*mockSim, GetSimId(_)).WillByDefault(Return(0)); // INVALID_SIM_ID
+    ScopedSetter<std::shared_ptr<ISimManager>> simGuard(CoreManagerInner::GetInstance().simManager_, mockSim);
+    auto cellularDataHandler = TestAsyncUtils::MakeDrainedHandler(0);
+    cellularDataHandler->Init();
+    cellularDataHandler->isSimAccountLoaded_ = false;
+    cellularDataHandler->RemoveEvent(CellularDataEventCode::MSG_RETRY_TO_LOAD_SIM_ACCOUNT);
+    cellularDataHandler->CheckAndRecoverSimAccount();
+    EXPECT_TRUE(cellularDataHandler->HasInnerEvent(CellularDataEventCode::MSG_RETRY_TO_LOAD_SIM_ACCOUNT));
+    cellularDataHandler->StopLoadSimAccountTimer();
+}
+
+/**
+ * @tc.number: CellularDataHandler_HandleRecordsChanged_RecoverSimAccount
+ * @tc.name: Test HandleRecordsChanged reloads the sim account inline when the simId is valid
+ * @tc.desc: Hot-swap recovery: records loaded with a valid simId must re-run the sim account flow inline
+ */
+HWTEST_F(CellularDataHandlerTest, HandleRecordsChanged_RecoverSimAccount, Function | MediumTest | Level3)
+{
+    auto mockSim = std::make_shared<MockSimManager>();
+    std::u16string iccId = u"iccId";
+    ON_CALL(*mockSim, GetSimIccId(_, _)).WillByDefault(DoAll(SetArgReferee<1>(iccId), Return(0)));
+    ON_CALL(*mockSim, GetSimId(_)).WillByDefault(Return(1));
+    ON_CALL(*mockSim, GetOperatorConfigs(_, _)).WillByDefault(Return(0));
+    ON_CALL(*mockSim, GetSimOperatorNumeric(_, _)).WillByDefault(Return(0));
+    ON_CALL(*mockSim, IsCTSimCard(_, _)).WillByDefault(Return(false));
+    ON_CALL(*mockSim, GetDefaultCellularDataSlotId()).WillByDefault(Return(0));
+    ScopedSetter<std::shared_ptr<ISimManager>> simGuard(CoreManagerInner::GetInstance().simManager_, mockSim);
+    auto cellularDataHandler = TestAsyncUtils::MakeDrainedHandler(0);
+    cellularDataHandler->Init();
+    cellularDataHandler->lastIccId_ = u"";
+    cellularDataHandler->isSimAccountLoaded_ = false;
+    cellularDataHandler->HandleRecordsChanged();
+    EXPECT_EQ(cellularDataHandler->lastIccId_, iccId);
+    EXPECT_FALSE(cellularDataHandler->HasInnerEvent(CellularDataEventCode::MSG_RETRY_TO_LOAD_SIM_ACCOUNT));
+}
+
 } // namespace Telephony
 } // namespace OHOS

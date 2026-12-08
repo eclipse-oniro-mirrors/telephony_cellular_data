@@ -1797,6 +1797,28 @@ void CellularDataHandler::ReleaseAllNetworkRequest()
     }
 }
 
+void CellularDataHandler::CheckAndRecoverSimAccount()
+{
+    if (isSimAccountLoaded_ || HasInnerEvent(RadioEvent::RADIO_SIM_ACCOUNT_LOADED)) {
+        return;
+    }
+    int32_t simId = CoreManagerInner::GetInstance().GetSimId(slotId_);
+    if (simId > INVALID_SIM_ID) {
+        // The card is ready and the simId is already valid, e.g. a new card was
+        // inserted after a hot-swap. Re-run the sim account loaded flow so the
+        // network supplier is registered immediately instead of waiting for the
+        // retry timer.
+        TELEPHONY_LOGI("Slot%{public}d sim account not loaded but simId ready, reload sim account", slotId_);
+        HandleSimAccountLoaded();
+        return;
+    }
+    // The simId is not assigned yet (hot-swap race window). Arm the existing retry
+    // so the supplier registration is retried once the simId becomes valid.
+    TELEPHONY_LOGI("Slot%{public}d sim account not loaded and simId invalid, retry to load sim account", slotId_);
+    StopLoadSimAccountTimer();
+    StartLoadSimAccountTimer(LOAD_RETRY_TIMES);
+}
+
 void CellularDataHandler::HandleSimStateChanged()
 {
     SimState simState = SimState::SIM_STATE_UNKNOWN;
@@ -1839,6 +1861,11 @@ void CellularDataHandler::HandleRecordsChanged()
     SetRilAttachApn();
     ClearConnectionsOnUpdateApns(DisConnectionReason::REASON_CHANGE_CONNECTION);
     EstablishAllApnsIfConnectable();
+    // Hot-swap recovery: after the sim account loaded event was consumed while the
+    // old card was being removed, core_service will not resend it for the new card.
+    // Recover the supplier registration now that the records of the new card are
+    // loaded, mirroring the normal boot ordering (records first, then sim account).
+    CheckAndRecoverSimAccount();
 }
 
 void CellularDataHandler::HandleSimEvent(const AppExecFwk::InnerEvent::Pointer &event)
@@ -1908,8 +1935,23 @@ void CellularDataHandler::HandleSimAccountLoaded()
             CellularDataErrorCode::DATA_ERROR_REGISTER_SUPPLIERID_FAIL,
             "register supplierid fail");
         isSimAccountLoaded_ = false;
+        // The sim account loaded event may arrive while the simId is still invalid (card
+        // hot-swap window). Arm the existing retry so registration is retried once the
+        // simId becomes valid; otherwise the supplier is never registered for this slot.
+        if (simId <= INVALID_SIM_ID && !HasInnerEvent(RadioEvent::RADIO_SIM_ACCOUNT_LOADED)) {
+            TELEPHONY_LOGI("Slot%{public}d simId not ready when sim account loaded, retry to load sim account",
+                slotId_);
+            StopLoadSimAccountTimer();
+            StartLoadSimAccountTimer(LOAD_RETRY_TIMES);
+        }
     } else {
         isSimAccountLoaded_ = true;
+        // LCOV_EXCL_START
+        // RegisterNetSupplier only returns true once the netmanager service accepts the supplier,
+        // which is unavailable in the DT process, so the success path is not DT-testable (mirrors
+        // the same exclusion in CellularDataNetAgent::RegisterNetSupplier).
+        StopLoadSimAccountTimer();
+        // LCOV_EXCL_STOP
     }
     if (slotId_ == 0) {
         CellularDataNetAgent::GetInstance().UnregisterPolicyCallback();

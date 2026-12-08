@@ -83,6 +83,7 @@ public:
     void HandleRetryLoadSimAccount(const AppExecFwk::InnerEvent::Pointer &event);
     void StartLoadSimAccountTimer(int32_t times);
     void StopLoadSimAccountTimer();
+    void CheckAndRecoverSimAccount();
 #ifdef BASE_POWER_IMPROVEMENT
     void SubscribeTelePowerEvent();
 #endif
