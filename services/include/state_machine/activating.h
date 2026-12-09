@@ -33,9 +33,15 @@ public:
 private:
     bool RilActivatePdpContextDone(const AppExecFwk::InnerEvent::Pointer &event);
     bool RilErrorResponse(const AppExecFwk::InnerEvent::Pointer &event);
+    bool ProcessDisconnectDone(const AppExecFwk::InnerEvent::Pointer &event);
+    bool HandlePendingDisconnect(const std::shared_ptr<CellularDataStateMachine> &stateMachine,
+        const std::shared_ptr<SetupDataCallResultInfo> &resultInfo);
     void ProcessConnectTimeout(const AppExecFwk::InnerEvent::Pointer &event);
     std::weak_ptr<CellularDataStateMachine> stateMachine_;
     int32_t rilSetChdataErrCnt_ = 0;
+    bool disconnectPending_ = false;
+    std::string pendingApnType_;
+    DisConnectionReason pendingReason_ = DisConnectionReason::REASON_CLEAR_CONNECTION;
 };
 } // namespace Telephony
 } // namespace OHOS

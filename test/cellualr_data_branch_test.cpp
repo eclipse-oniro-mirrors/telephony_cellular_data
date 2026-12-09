@@ -20,6 +20,7 @@
 #include "apn_manager.h"
 #include "cellular_data_state_machine.h"
 #include "data_connection_manager.h"
+#include "data_disconnect_params.h"
 #include "default.h"
 #include "disconnecting.h"
 #include "gtest/gtest.h"
@@ -896,6 +897,278 @@ HWTEST_F(CellularStateMachineTest, Activating_RilErrorResponse_008, Function | M
     bool result = activating->RilErrorResponse(event);
     EXPECT_EQ(result, true);
     EXPECT_EQ(activating->rilSetChdataErrCnt_, 3);
+}
+
+/**
+ * @tc.number   Activating_ProcessDisconnectDone_001
+ * @tc.name     test stateMachine null branch
+ * @tc.desc     Function test - ProcessDisconnectDone returns false when stateMachine is null
+ */
+HWTEST_F(CellularStateMachineTest, Activating_ProcessDisconnectDone_001, Function | MediumTest | Level1)
+{
+    if (cellularMachine == nullptr) {
+        std::shared_ptr<CellularMachineTest> machine = std::make_shared<CellularMachineTest>();
+        cellularMachine = machine->CreateCellularDataConnect(0);
+        cellularMachine->Init();
+    }
+    auto activating = std::static_pointer_cast<Activating>(cellularMachine->activatingState_);
+    cellularMachine = nullptr;
+    activating->stateMachine_ = cellularMachine;
+    auto params = std::make_unique<DataDisconnectParams>("default", DisConnectionReason::REASON_CHANGE_CONNECTION);
+    auto event = AppExecFwk::InnerEvent::Get(CellularDataEventCode::MSG_SM_DISCONNECT, std::move(params));
+    bool result = activating->ProcessDisconnectDone(event);
+    EXPECT_EQ(result, false);
+}
+
+/**
+ * @tc.number   Activating_ProcessDisconnectDone_002
+ * @tc.name     test null event branch
+ * @tc.desc     Function test - ProcessDisconnectDone returns false when event is null
+ */
+HWTEST_F(CellularStateMachineTest, Activating_ProcessDisconnectDone_002, Function | MediumTest | Level1)
+{
+    if (cellularMachine == nullptr) {
+        std::shared_ptr<CellularMachineTest> machine = std::make_shared<CellularMachineTest>();
+        cellularMachine = machine->CreateCellularDataConnect(0);
+        cellularMachine->Init();
+    }
+    auto activating = std::static_pointer_cast<Activating>(cellularMachine->activatingState_);
+    activating->stateMachine_ = cellularMachine;
+    AppExecFwk::InnerEvent::Pointer event(nullptr, nullptr);
+    bool result = activating->ProcessDisconnectDone(event);
+    EXPECT_EQ(result, false);
+}
+
+/**
+ * @tc.number   Activating_ProcessDisconnectDone_003
+ * @tc.name     test null object branch
+ * @tc.desc     Function test - ProcessDisconnectDone returns false when the disconnect params are null
+ */
+HWTEST_F(CellularStateMachineTest, Activating_ProcessDisconnectDone_003, Function | MediumTest | Level1)
+{
+    if (cellularMachine == nullptr) {
+        std::shared_ptr<CellularMachineTest> machine = std::make_shared<CellularMachineTest>();
+        cellularMachine = machine->CreateCellularDataConnect(0);
+        cellularMachine->Init();
+    }
+    auto activating = std::static_pointer_cast<Activating>(cellularMachine->activatingState_);
+    activating->stateMachine_ = cellularMachine;
+    auto event = AppExecFwk::InnerEvent::Get(CellularDataEventCode::MSG_SM_DISCONNECT);
+    bool result = activating->ProcessDisconnectDone(event);
+    EXPECT_EQ(result, false);
+}
+
+/**
+ * @tc.number   Activating_ProcessDisconnectDone_004
+ * @tc.name     test disconnect deferred while cid unknown
+ * @tc.desc     Function test - a teardown during setup is deferred until the cid is known
+ */
+HWTEST_F(CellularStateMachineTest, Activating_ProcessDisconnectDone_004, Function | MediumTest | Level1)
+{
+    if (cellularMachine == nullptr) {
+        std::shared_ptr<CellularMachineTest> machine = std::make_shared<CellularMachineTest>();
+        cellularMachine = machine->CreateCellularDataConnect(0);
+        cellularMachine->Init();
+    }
+    auto activating = std::static_pointer_cast<Activating>(cellularMachine->activatingState_);
+    activating->stateMachine_ = cellularMachine;
+    cellularMachine->SetCid(0);
+    auto params = std::make_unique<DataDisconnectParams>("default", DisConnectionReason::REASON_CHANGE_CONNECTION);
+    auto event = AppExecFwk::InnerEvent::Get(CellularDataEventCode::MSG_SM_DISCONNECT, std::move(params));
+    bool result = activating->ProcessDisconnectDone(event);
+    EXPECT_EQ(result, true);
+    EXPECT_EQ(activating->disconnectPending_, true);
+    EXPECT_EQ(activating->pendingApnType_, "default");
+    EXPECT_EQ(activating->pendingReason_, DisConnectionReason::REASON_CHANGE_CONNECTION);
+}
+
+/**
+ * @tc.number   Activating_ProcessDisconnectDone_005
+ * @tc.name     test disconnect handled immediately when cid is known
+ * @tc.desc     Function test - teardown with a known cid frees the connection and goes disconnecting
+ */
+HWTEST_F(CellularStateMachineTest, Activating_ProcessDisconnectDone_005, Function | MediumTest | Level1)
+{
+    if (cellularMachine == nullptr) {
+        std::shared_ptr<CellularMachineTest> machine = std::make_shared<CellularMachineTest>();
+        cellularMachine = machine->CreateCellularDataConnect(0);
+        cellularMachine->Init();
+    }
+    auto activating = std::static_pointer_cast<Activating>(cellularMachine->activatingState_);
+    activating->stateMachine_ = cellularMachine;
+    TestAsyncUtils::DrainTelEventHandler(cellularMachine->stateMachineEventHandler_.get());
+    cellularMachine->connectId_ = 1;
+    cellularMachine->SetCid(1);
+    auto params = std::make_unique<DataDisconnectParams>("default", DisConnectionReason::REASON_NORMAL);
+    auto event = AppExecFwk::InnerEvent::Get(CellularDataEventCode::MSG_SM_DISCONNECT, std::move(params));
+    bool result = activating->ProcessDisconnectDone(event);
+    EXPECT_EQ(result, true);
+    EXPECT_EQ(activating->disconnectPending_, false);
+    EXPECT_EQ(cellularMachine->stateMachineEventHandler_->destState_, cellularMachine->disconnectingState_);
+}
+
+/**
+ * @tc.number   Activating_ProcessDisconnectDone_006
+ * @tc.name     test null inactive branch
+ * @tc.desc     Function test - ProcessDisconnectDone returns false when the inactive state is null
+ */
+HWTEST_F(CellularStateMachineTest, Activating_ProcessDisconnectDone_006, Function | MediumTest | Level1)
+{
+    if (cellularMachine == nullptr) {
+        std::shared_ptr<CellularMachineTest> machine = std::make_shared<CellularMachineTest>();
+        cellularMachine = machine->CreateCellularDataConnect(0);
+        cellularMachine->Init();
+    }
+    auto activating = std::static_pointer_cast<Activating>(cellularMachine->activatingState_);
+    activating->stateMachine_ = cellularMachine;
+    cellularMachine->SetCid(1);
+    cellularMachine->inActiveState_ = nullptr;
+    auto params = std::make_unique<DataDisconnectParams>("default", DisConnectionReason::REASON_NORMAL);
+    auto event = AppExecFwk::InnerEvent::Get(CellularDataEventCode::MSG_SM_DISCONNECT, std::move(params));
+    bool result = activating->ProcessDisconnectDone(event);
+    EXPECT_EQ(result, false);
+}
+
+/**
+ * @tc.number   Activating_StateProcess_002
+ * @tc.name     test disconnect events are routed to ProcessDisconnectDone
+ * @tc.desc     Function test - MSG_SM_DISCONNECT and MSG_SM_DISCONNECT_ALL defer while setup runs
+ */
+HWTEST_F(CellularStateMachineTest, Activating_StateProcess_002, Function | MediumTest | Level1)
+{
+    if (cellularMachine == nullptr) {
+        std::shared_ptr<CellularMachineTest> machine = std::make_shared<CellularMachineTest>();
+        cellularMachine = machine->CreateCellularDataConnect(0);
+        cellularMachine->Init();
+    }
+    auto activating = std::static_pointer_cast<Activating>(cellularMachine->activatingState_);
+    activating->stateMachine_ = cellularMachine;
+    cellularMachine->SetCid(0);
+    auto params = std::make_unique<DataDisconnectParams>("default", DisConnectionReason::REASON_NORMAL);
+    auto event = AppExecFwk::InnerEvent::Get(CellularDataEventCode::MSG_SM_DISCONNECT, std::move(params));
+    EXPECT_EQ(activating->StateProcess(event), true);
+    EXPECT_EQ(activating->disconnectPending_, true);
+    auto paramsAll = std::make_unique<DataDisconnectParams>("default", DisConnectionReason::REASON_CLEAR_CONNECTION);
+    auto eventAll = AppExecFwk::InnerEvent::Get(CellularDataEventCode::MSG_SM_DISCONNECT_ALL, std::move(paramsAll));
+    EXPECT_EQ(activating->StateProcess(eventAll), true);
+}
+
+/**
+ * @tc.number   Activating_HandlePendingDisconnect_001
+ * @tc.name     test pending disconnect completes on setup failure
+ * @tc.desc     Function test - a pending teardown completes via Inactive when the setup fails
+ */
+HWTEST_F(CellularStateMachineTest, Activating_HandlePendingDisconnect_001, Function | MediumTest | Level1)
+{
+    if (cellularMachine == nullptr) {
+        std::shared_ptr<CellularMachineTest> machine = std::make_shared<CellularMachineTest>();
+        cellularMachine = machine->CreateCellularDataConnect(0);
+        cellularMachine->Init();
+    }
+    auto activating = std::static_pointer_cast<Activating>(cellularMachine->activatingState_);
+    activating->stateMachine_ = cellularMachine;
+    TestAsyncUtils::DrainTelEventHandler(cellularMachine->stateMachineEventHandler_.get());
+    cellularMachine->connectId_ = 1;
+    cellularMachine->SetCid(0);
+    auto params = std::make_unique<DataDisconnectParams>("default", DisConnectionReason::REASON_CHANGE_CONNECTION);
+    auto disconnectEvent = AppExecFwk::InnerEvent::Get(
+        CellularDataEventCode::MSG_SM_DISCONNECT, std::move(params));
+    EXPECT_EQ(activating->ProcessDisconnectDone(disconnectEvent), true);
+    std::shared_ptr<SetupDataCallResultInfo> resultInfo = std::make_shared<SetupDataCallResultInfo>();
+    resultInfo->flag = 1;
+    resultInfo->reason = 1;
+    resultInfo->active = 0;
+    resultInfo->cid = 1;
+    auto event = AppExecFwk::InnerEvent::Get(0, resultInfo);
+    bool result = activating->RilActivatePdpContextDone(event);
+    EXPECT_EQ(result, true);
+    EXPECT_EQ(activating->disconnectPending_, false);
+    EXPECT_EQ(cellularMachine->stateMachineEventHandler_->destState_, cellularMachine->inActiveState_);
+}
+
+/**
+ * @tc.number   Activating_HandlePendingDisconnect_002
+ * @tc.name     test pending disconnect deactivates on setup success
+ * @tc.desc     Function test - a pending teardown deactivates the real cid when the setup succeeds
+ */
+HWTEST_F(CellularStateMachineTest, Activating_HandlePendingDisconnect_002, Function | MediumTest | Level1)
+{
+    if (cellularMachine == nullptr) {
+        std::shared_ptr<CellularMachineTest> machine = std::make_shared<CellularMachineTest>();
+        cellularMachine = machine->CreateCellularDataConnect(0);
+        cellularMachine->Init();
+    }
+    auto activating = std::static_pointer_cast<Activating>(cellularMachine->activatingState_);
+    activating->stateMachine_ = cellularMachine;
+    TestAsyncUtils::DrainTelEventHandler(cellularMachine->stateMachineEventHandler_.get());
+    cellularMachine->connectId_ = 1;
+    cellularMachine->SetCid(0);
+    auto params = std::make_unique<DataDisconnectParams>("default", DisConnectionReason::REASON_CHANGE_CONNECTION);
+    auto disconnectEvent = AppExecFwk::InnerEvent::Get(
+        CellularDataEventCode::MSG_SM_DISCONNECT, std::move(params));
+    EXPECT_EQ(activating->ProcessDisconnectDone(disconnectEvent), true);
+    std::shared_ptr<SetupDataCallResultInfo> resultInfo = std::make_shared<SetupDataCallResultInfo>();
+    resultInfo->flag = 1;
+    resultInfo->reason = 0;
+    resultInfo->active = 1;
+    resultInfo->cid = 1;
+    auto event = AppExecFwk::InnerEvent::Get(0, resultInfo);
+    bool result = activating->RilActivatePdpContextDone(event);
+    EXPECT_EQ(result, true);
+    EXPECT_EQ(activating->disconnectPending_, false);
+    EXPECT_EQ(cellularMachine->stateMachineEventHandler_->destState_, cellularMachine->disconnectingState_);
+}
+
+/**
+ * @tc.number   Activating_RilErrorResponse_009
+ * @tc.name     test error response while disconnect pending
+ * @tc.desc     Function test - a setup error completes the pending teardown instead of retrying
+ */
+HWTEST_F(CellularStateMachineTest, Activating_RilErrorResponse_009, Function | MediumTest | Level1)
+{
+    if (cellularMachine == nullptr) {
+        std::shared_ptr<CellularMachineTest> machine = std::make_shared<CellularMachineTest>();
+        cellularMachine = machine->CreateCellularDataConnect(0);
+        cellularMachine->Init();
+    }
+    auto activating = std::static_pointer_cast<Activating>(cellularMachine->activatingState_);
+    activating->stateMachine_ = cellularMachine;
+    TestAsyncUtils::DrainTelEventHandler(cellularMachine->stateMachineEventHandler_.get());
+    cellularMachine->connectId_ = 1;
+    activating->disconnectPending_ = true;
+    activating->pendingReason_ = DisConnectionReason::REASON_CHANGE_CONNECTION;
+    std::shared_ptr<RadioResponseInfo> radioResponseInfo = std::make_shared<RadioResponseInfo>();
+    radioResponseInfo->flag = 1;
+    radioResponseInfo->error = ErrType::NONE;
+    auto event = AppExecFwk::InnerEvent::Get(0, radioResponseInfo);
+    bool result = activating->RilErrorResponse(event);
+    EXPECT_EQ(result, true);
+    EXPECT_EQ(activating->disconnectPending_, false);
+    EXPECT_EQ(cellularMachine->stateMachineEventHandler_->destState_, cellularMachine->inActiveState_);
+}
+
+/**
+ * @tc.number   Activating_ProcessConnectTimeout_004
+ * @tc.name     test connect timeout while disconnect pending
+ * @tc.desc     Function test - an activation timeout clears the pending flag and goes inactive
+ */
+HWTEST_F(CellularStateMachineTest, Activating_ProcessConnectTimeout_004, Function | MediumTest | Level1)
+{
+    if (cellularMachine == nullptr) {
+        std::shared_ptr<CellularMachineTest> machine = std::make_shared<CellularMachineTest>();
+        cellularMachine = machine->CreateCellularDataConnect(0);
+        cellularMachine->Init();
+    }
+    auto activating = std::static_pointer_cast<Activating>(cellularMachine->activatingState_);
+    activating->stateMachine_ = cellularMachine;
+    TestAsyncUtils::DrainTelEventHandler(cellularMachine->stateMachineEventHandler_.get());
+    cellularMachine->connectId_ = 1;
+    activating->disconnectPending_ = true;
+    activating->pendingReason_ = DisConnectionReason::REASON_CHANGE_CONNECTION;
+    auto event = AppExecFwk::InnerEvent::Get(CellularDataEventCode::MSG_CONNECT_TIMEOUT_CHECK, 1);
+    activating->ProcessConnectTimeout(event);
+    EXPECT_EQ(activating->disconnectPending_, false);
+    EXPECT_EQ(cellularMachine->stateMachineEventHandler_->destState_, cellularMachine->inActiveState_);
 }
 
 } // namespace Telephony

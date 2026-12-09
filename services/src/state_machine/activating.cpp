@@ -15,6 +15,8 @@
 
 #include "activating.h"
 
+#include <map>
+
 #include "cellular_data_hisysevent.h"
 #include "inactive.h"
 #include "radio_event.h"
@@ -23,6 +25,15 @@
 namespace OHOS {
 namespace Telephony {
 static const int32_t MAX_ERR_SET_CHDATA_CNT = 5;
+static std::map<DisConnectionReason, PdpErrorReason> disconnReasonPdpErrorMap_ = {
+    { DisConnectionReason::REASON_NORMAL, PdpErrorReason::PDP_ERR_TO_NORMAL },
+    { DisConnectionReason::REASON_GSM_AND_CALLING_ONLY, PdpErrorReason::PDP_ERR_TO_GSM_AND_CALLING_ONLY },
+    { DisConnectionReason::REASON_RETRY_CONNECTION, PdpErrorReason::PDP_ERR_RETRY },
+    { DisConnectionReason::REASON_CLEAR_CONNECTION, PdpErrorReason::PDP_ERR_TO_CLEAR_CONNECTION },
+    { DisConnectionReason::REASON_CHANGE_CONNECTION, PdpErrorReason::PDP_ERR_TO_CHANGE_CONNECTION },
+    { DisConnectionReason::REASON_PERMANENT_REJECT, PdpErrorReason::PDP_ERR_TO_PERMANENT_REJECT },
+    { DisConnectionReason::REASON_HANDOVER_CONNECTION, PdpErrorReason::PDP_ERR_NONE },
+};
 
 void Activating::StateBegin()
 {
@@ -33,6 +44,10 @@ void Activating::StateBegin()
         return;
     }
     isActive_ = true;
+    // cid_ is kept after a teardown; clear it so that GetCid() reliably reports whether the
+    // setup of the current activation has completed (see ProcessDisconnectDone).
+    stateMachine->SetCid(0);
+    disconnectPending_ = false;
     stateMachine->SetCurrentState(shared_from_this());
 }
 
@@ -72,6 +87,9 @@ bool Activating::RilActivatePdpContextDone(const AppExecFwk::InnerEvent::Pointer
         return false;
     }
     stateMachine->SetCid(resultInfo->cid);
+    if (disconnectPending_) {
+        return HandlePendingDisconnect(stateMachine, resultInfo);
+    }
     if (resultInfo->reason != 0 || resultInfo->active == 0) {
         resultInfo->retryScene = static_cast<int32_t>(RetryScene::RETRY_SCENE_SETUP_DATA);
         inActive->SetDataCallResultInfo(resultInfo);
@@ -105,6 +123,11 @@ bool Activating::RilErrorResponse(const AppExecFwk::InnerEvent::Pointer &event)
         TELEPHONY_LOGE("connectId is %{public}d, flag is %{public}d", stateMachine->connectId_.load(), rilInfo->flag);
         return false;
     }
+    bool disconnectPending = disconnectPending_;
+    if (disconnectPending) {
+        disconnectPending_ = false;
+        TELEPHONY_LOGI("activation failed while disconnect pending, complete teardown");
+    }
     TELEPHONY_LOGI("RadioResponseInfo flag:%{public}d error:%{public}d", rilInfo->flag, rilInfo->error);
     auto inActive = std::static_pointer_cast<Inactive>(stateMachine->inActiveState_);
     if (inActive == nullptr) {
@@ -118,12 +141,81 @@ bool Activating::RilErrorResponse(const AppExecFwk::InnerEvent::Pointer &event)
             stateMachine->RestartRadio();
         }
     }
-    inActive->SetPdpErrorReason(PdpErrorReason::PDP_ERR_RETRY);
+    inActive->SetPdpErrorReason(
+        disconnectPending ? disconnReasonPdpErrorMap_[pendingReason_] : PdpErrorReason::PDP_ERR_RETRY);
     CellularDataHiSysEvent::WriteDataActivateFaultEvent(INVALID_PARAMETER, SWITCH_ON,
         CellularDataErrorCode::DATA_ERROR_RADIO_RESPONSEINFO_ERROR,
         "ErrType " + std::to_string(static_cast<int32_t>(rilInfo->error)));
     inActive->SetDeActiveApnTypeId(stateMachine->apnId_);
     stateMachine->TransitionTo(stateMachine->inActiveState_);
+    return true;
+}
+
+bool Activating::ProcessDisconnectDone(const AppExecFwk::InnerEvent::Pointer &event)
+{
+    std::shared_ptr<CellularDataStateMachine> stateMachine = stateMachine_.lock();
+    if (stateMachine == nullptr) {
+        TELEPHONY_LOGE("stateMachine is null");
+        return false;
+    }
+    if (event == nullptr) {
+        TELEPHONY_LOGE("event is null");
+        return false;
+    }
+    std::unique_ptr<DataDisconnectParams> object = event->GetUniqueObject<DataDisconnectParams>();
+    if (object == nullptr) {
+        TELEPHONY_LOGE("object is null");
+        return false;
+    }
+    // A teardown request must not be dropped while a setup is still in flight (e.g. a default
+    // data slot switch hitting the activating window). If the PDP already has a cid, deactivate
+    // it now; otherwise defer the teardown until the setup result arrives so the real cid is known.
+    DisConnectionReason reason = object->GetReason();
+    if (stateMachine->GetCid() <= 0) {
+        disconnectPending_ = true;
+        pendingApnType_ = object->GetApnType();
+        pendingReason_ = reason;
+        TELEPHONY_LOGI("defer disconnect until activation completes, apnType:%{public}s",
+            pendingApnType_.c_str());
+        return PROCESSED;
+    }
+    auto inActive = std::static_pointer_cast<Inactive>(stateMachine->inActiveState_);
+    if (inActive == nullptr) {
+        TELEPHONY_LOGE("inActive is null");
+        return false;
+    }
+    inActive->SetPdpErrorReason(disconnReasonPdpErrorMap_[reason]);
+    if (stateMachine->stateMachineEventHandler_ != nullptr) {
+        stateMachine->stateMachineEventHandler_->RemoveEvent(CellularDataEventCode::MSG_CONNECT_TIMEOUT_CHECK);
+    }
+    stateMachine->FreeConnection(*object);
+    stateMachine->TransitionTo(stateMachine->disconnectingState_);
+    return PROCESSED;
+}
+
+bool Activating::HandlePendingDisconnect(const std::shared_ptr<CellularDataStateMachine> &stateMachine,
+    const std::shared_ptr<SetupDataCallResultInfo> &resultInfo)
+{
+    disconnectPending_ = false;
+    auto inActive = std::static_pointer_cast<Inactive>(stateMachine->inActiveState_);
+    if (resultInfo->reason != 0 || resultInfo->active == 0) {
+        // The PDP was never established, so there is nothing to deactivate. Complete the pending
+        // teardown by reporting the activation failure instead of leaving it unanswered.
+        resultInfo->retryScene = static_cast<int32_t>(RetryScene::RETRY_SCENE_SETUP_DATA);
+        inActive->SetDataCallResultInfo(resultInfo);
+        inActive->SetDeActiveApnTypeId(stateMachine->apnId_);
+        stateMachine->TransitionTo(stateMachine->inActiveState_);
+        return true;
+    }
+    inActive->SetPdpErrorReason(disconnReasonPdpErrorMap_[pendingReason_]);
+    if (stateMachine->stateMachineEventHandler_ != nullptr) {
+        stateMachine->stateMachineEventHandler_->RemoveEvent(CellularDataEventCode::MSG_CONNECT_TIMEOUT_CHECK);
+    }
+    DataDisconnectParams params(pendingApnType_, pendingReason_);
+    stateMachine->FreeConnection(params);
+    stateMachine->TransitionTo(stateMachine->disconnectingState_);
+    TELEPHONY_LOGI("activation succeeded while disconnect pending, deactivate cid:%{public}d",
+        stateMachine->GetCid());
     return true;
 }
 
@@ -155,8 +247,14 @@ void Activating::ProcessConnectTimeout(const AppExecFwk::InnerEvent::Pointer &ev
         TELEPHONY_LOGE("Inactive is null");
         return;
     }
+    bool disconnectPending = disconnectPending_;
+    if (disconnectPending) {
+        disconnectPending_ = false;
+        TELEPHONY_LOGI("activation timeout while disconnect pending, complete teardown");
+    }
     inActive->SetDeActiveApnTypeId(stateMachine->apnId_);
-    inActive->SetPdpErrorReason(PdpErrorReason::PDP_ERR_RETRY);
+    inActive->SetPdpErrorReason(
+        disconnectPending ? disconnReasonPdpErrorMap_[pendingReason_] : PdpErrorReason::PDP_ERR_RETRY);
     stateMachine->TransitionTo(stateMachine->inActiveState_);
     std::string apnType = ApnManager::FindApnNameByApnId(stateMachine->apnId_);
     CellularDataHiSysEvent::WriteDataActivateFaultEvent(stateMachine->GetSlotId(), SWITCH_ON,
@@ -189,6 +287,11 @@ bool Activating::StateProcess(const AppExecFwk::InnerEvent::Pointer &event)
             retVal = RilActivatePdpContextDone(event);
             break;
         }
+        case CellularDataEventCode::MSG_SM_DISCONNECT:
+            [[fallthrough]];
+        case CellularDataEventCode::MSG_SM_DISCONNECT_ALL:
+            retVal = ProcessDisconnectDone(event);
+            break;
         case CellularDataEventCode::MSG_SM_GET_LAST_FAIL_DONE:
             stateMachine->TransitionTo(stateMachine->inActiveState_);
             retVal = PROCESSED;
