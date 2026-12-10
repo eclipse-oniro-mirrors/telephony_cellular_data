@@ -90,9 +90,13 @@ void CellularDataHandler::Init()
 
 CellularDataHandler::~CellularDataHandler()
 {
-    if (mdmPolicyWatchFd_ >= 0) {
-        RemoveParameterWatcher(MDM_DUAL_CARD_FORBID_PROP, OnMdmPolicyChanged, this);
+    UninitMdmPolicyWatcher();
+    if (mdmWatchContext_ != nullptr) {
+        // 终态注销失败：宁漏勿悬——放弃所有权使 context 内存保持有效，避免
+        // beget 侧仍持有的指针悬垂；回调侧 weak_ptr 兜底，不会触碰已析构对象。
+        mdmWatchContext_.release();
         mdmPolicyWatchFd_ = -1;
+        TELEPHONY_LOGE("Slot%{public}d: MDM policy watcher leaked on destruction", slotId_);
     }
 }
 
@@ -812,7 +816,14 @@ void CellularDataHandler::OnMdmPolicyChanged(const char *key, const char *value,
     if (context == nullptr || key == nullptr || value == nullptr) {
         return;
     }
-    auto *handler = static_cast<CellularDataHandler *>(context);
+    auto *watchContext = static_cast<MdmPolicyWatchContext *>(context);
+    // 回调可能在 IPC 线程异步到达，此时 handler 的最后一个 shared_ptr 可能已经释放
+    // （正在析构或已析构）。lock() 失败说明对象生命周期已结束，直接丢弃通知，
+    // 避免对已失效对象调用 SendEvent -> shared_from_this() 抛出 bad_weak_ptr。
+    auto handler = watchContext->handler_.lock();
+    if (handler == nullptr) {
+        return;
+    }
     int32_t forbidden = (std::string(value) == MDM_DUAL_CARD_POLICY_FORBIDDEN)
         ? MDM_POLICY_FORBIDDEN
         : MDM_POLICY_RELEASED;
@@ -821,15 +832,38 @@ void CellularDataHandler::OnMdmPolicyChanged(const char *key, const char *value,
 
 void CellularDataHandler::InitMdmPolicyWatcher()
 {
-    mdmPolicyWatchFd_ = WatchParameter(MDM_DUAL_CARD_FORBID_PROP, OnMdmPolicyChanged, this);
+    mdmWatchContext_ = std::make_unique<MdmPolicyWatchContext>();
+    mdmWatchContext_->handler_ = std::static_pointer_cast<CellularDataHandler>(shared_from_this());
+    mdmPolicyWatchFd_ = WatchParameter(MDM_DUAL_CARD_FORBID_PROP, OnMdmPolicyChanged, mdmWatchContext_.get());
     if (mdmPolicyWatchFd_ < 0) {
         TELEPHONY_LOGE("Slot%{public}d: MDM watch policy prop failed", slotId_);
+        mdmWatchContext_ = nullptr;
     } else {
         TELEPHONY_LOGI("Slot%{public}d: MDM policy watcher registered", slotId_);
     }
     if (CellularDataUtils::IsMdmDualCardForbidden()) {
         SendEvent(CellularDataEventCode::MSG_MDM_DUAL_CARD_POLICY_CHANGED, MDM_POLICY_FORBIDDEN, 0);
     }
+}
+
+void CellularDataHandler::UninitMdmPolicyWatcher()
+{
+    if (mdmPolicyWatchFd_ < 0 || mdmWatchContext_ == nullptr) {
+        return;
+    }
+    // 建议在最后一个 shared_ptr 释放之前调用。RemoveParameterWatcher 不会中止已在
+    // 途的回调，但其内部互斥量保证返回时在途回调已全部分发完成，注销成功后本对象
+    // 不再收到该参数的回调，此时释放 watch context 是安全的。
+    int32_t ret = RemoveParameterWatcher(MDM_DUAL_CARD_FORBID_PROP, OnMdmPolicyChanged, mdmWatchContext_.get());
+    if (ret != 0) {
+        // 注销失败：beget 侧仍持有 context 指针、watcher 仍在注册状态，若此时释放
+        // context，后续回调将访问悬垂内存；保留 fd 与 context，下次调用可重试。
+        TELEPHONY_LOGE("Slot%{public}d: remove MDM policy watcher failed, ret %{public}d", slotId_, ret);
+        return;
+    }
+    mdmPolicyWatchFd_ = -1;
+    mdmWatchContext_ = nullptr;
+    TELEPHONY_LOGI("Slot%{public}d: MDM policy watcher removed", slotId_);
 }
 
 void CellularDataHandler::HandleMdmPolicyChanged(const AppExecFwk::InnerEvent::Pointer &event)

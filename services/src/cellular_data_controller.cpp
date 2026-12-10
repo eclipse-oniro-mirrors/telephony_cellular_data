@@ -41,6 +41,14 @@ CellularDataController::~CellularDataController()
             systemAbilityListener_ = nullptr;
         }
     }
+    // controller 是 MDM 参数 watcher 的生命周期属主（Init 时注册、析构时注销）。
+    // controller 引用并非 handler 的最后一个 shared_ptr（CoreManagerInner 的
+    // RadioEvent 注册项等仍持有，handler 实际存活至进程退出）；但 controller
+    // 重建时会新建 handler 并重新 Init 注册新 watcher，活跃 handler 不受影响，
+    // 此处注销亦可避免在途 beget 回调命中随后析构的 handler。
+    if (cellularDataHandler_ != nullptr) {
+        cellularDataHandler_->UninitMdmPolicyWatcher();
+    }
 }
 
 void CellularDataController::Init()

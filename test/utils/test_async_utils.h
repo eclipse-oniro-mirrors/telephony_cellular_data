@@ -37,6 +37,10 @@ namespace Telephony {
  *   2. TelEventHandler RemoveAllEvents() 清空待处理事件；
  *   3. 等待一个排空窗口，让 FFRT worker 把在飞任务执行完毕；
  *   4. 之后再走正常析构。
+ *
+ * 另一个独立的异步源：CellularDataHandler::Init 注册的 MDM 策略参数 watcher
+ * （beget 在 IPC 线程回调，注册即推送当前值）。该回调不走 FFRT 队列，排空对它无效，
+ * 由 DrainCellularDataHandler 内部调用 UninitMdmPolicyWatcher 显式注销兜底。
  */
 class TestAsyncUtils {
 public:
@@ -71,12 +75,18 @@ public:
      * 停机并排空 CellularDataHandler 及其持有的 DataConnectionManager 状态机。
      * 注意：connectionManager_ 为 private 成员，仅可在 "#define private public" 生效的
      * 测试编译单元中使用。
+     *
+     * MDM 参数 watcher（persist.edm.switch_datacard_disable）的回调由 beget 在 IPC 线程
+     * 异步分发，注册成功即推送当前值，属于 FFRT 事件队列之外的第二个异步源，仅排空队列
+     * 不能消除竞态：必须在析构前显式注销（UninitMdmPolicyWatcher 内部会等在途回调分发
+     * 完成后返回），否则在途回调可能命中已失效的 handler 触发 SIGABRT。
      */
     static void DrainCellularDataHandler(CellularDataHandler *handler, uint32_t waitMs = DEFAULT_DRAIN_WAIT_MS)
     {
         if (handler == nullptr) {
             return;
         }
+        handler->UninitMdmPolicyWatcher();
         if (handler->connectionManager_ != nullptr) {
             handler->connectionManager_->Quit();
         }

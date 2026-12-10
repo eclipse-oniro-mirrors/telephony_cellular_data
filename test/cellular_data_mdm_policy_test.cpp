@@ -285,11 +285,16 @@ HWTEST_F(CellularDataMdmPolicyTest, OnMdmPolicyChanged_001, Function | MediumTes
     InitMockManager();
     EXPECT_CALL(*mockSimManager, GetPrimarySlotId(_)).WillRepeatedly(DoAll(SetArgReferee<0>(0), Return(0)));
     EXPECT_CALL(*mockSimManager, GetDefaultCellularDataSlotId()).WillRepeatedly(Return(0));
-    CellularDataHandler::OnMdmPolicyChanged(nullptr, "true", cellularDataHandler_.get());
-    CellularDataHandler::OnMdmPolicyChanged(MDM_TEST_POLICY_PROP, nullptr, cellularDataHandler_.get());
+    MdmPolicyWatchContext watchContext;
+    watchContext.handler_ = cellularDataHandler_;
+    CellularDataHandler::OnMdmPolicyChanged(nullptr, "true", &watchContext);
+    CellularDataHandler::OnMdmPolicyChanged(MDM_TEST_POLICY_PROP, nullptr, &watchContext);
     CellularDataHandler::OnMdmPolicyChanged(MDM_TEST_POLICY_PROP, "true", nullptr);
-    CellularDataHandler::OnMdmPolicyChanged(MDM_TEST_POLICY_PROP, "true", cellularDataHandler_.get());
-    CellularDataHandler::OnMdmPolicyChanged(MDM_TEST_POLICY_PROP, "false", cellularDataHandler_.get());
+    CellularDataHandler::OnMdmPolicyChanged(MDM_TEST_POLICY_PROP, "true", &watchContext);
+    CellularDataHandler::OnMdmPolicyChanged(MDM_TEST_POLICY_PROP, "false", &watchContext);
+    // 覆盖 handler 生命周期已结束后的残留回调（DT 崩溃场景）：lock 失败应静默返回，不崩溃
+    watchContext.handler_.reset();
+    CellularDataHandler::OnMdmPolicyChanged(MDM_TEST_POLICY_PROP, "true", &watchContext);
     UnmockManager();
 }
 
@@ -327,6 +332,9 @@ HWTEST_F(CellularDataMdmPolicyTest, InitMdmPolicyWatcher_001, Function | MediumT
     EXPECT_CALL(*mockSimManager, GetDefaultCellularDataSlotId()).WillRepeatedly(Return(0));
     InitCellularDataHandler();
     EXPECT_GE(cellularDataHandler_->mdmPolicyWatchFd_, 0);
+    // 显式注销后再改参数：本 handler 不应再收到回调（生命周期出口，防析构竞态 SIGABRT）
+    cellularDataHandler_->UninitMdmPolicyWatcher();
+    EXPECT_LT(cellularDataHandler_->mdmPolicyWatchFd_, 0);
     SetMdmPolicyProp(origPolicy);
     UnmockManager();
 }
