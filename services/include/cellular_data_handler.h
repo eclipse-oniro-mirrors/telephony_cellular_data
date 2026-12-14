@@ -42,8 +42,10 @@ class CellularDataHandler;
 /*
  * MDM 策略参数 watcher 的回调上下文。
  * OnMdmPolicyChanged 由 beget 在 IPC 线程异步回调，触发时机不受本模块控制
- * （注册成功即推送当前值，参数变更即分发），并且无法被 RemoveParameterWatcher 取消
- * 已在途的回调。context 不能使用裸 this：当 CellularDataHandler 的最后一个
+ * （注册成功不会推送当前值，初始策略状态由 InitMdmPolicyWatcher 显式补查；
+ * 参数变更即分发）。RemoveParameterWatcher 不会中止已在途的回调，但其内部
+ * 互斥量保证：返回时在途回调已全部分发完成，注销成功后不再分发新回调。
+ * context 不能使用裸 this：当 CellularDataHandler 的最后一个
  * shared_ptr 释放后，回调里再走 SendEvent -> shared_from_this() 会抛
  * bad_weak_ptr（SIGABRT）。此处持有 weak_ptr，回调中 lock() 失败即直接丢弃通知。
  */
