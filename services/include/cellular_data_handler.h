@@ -16,6 +16,8 @@
 #ifndef CELLULAR_DATA_HANDLER_H
 #define CELLULAR_DATA_HANDLER_H
 
+#include <memory>
+
 #include "cellular_data_incall_observer.h"
 #include "cellular_data_rdb_observer.h"
 #include "cellular_data_roaming_observer.h"
@@ -35,11 +37,31 @@ const uint32_t KEEP_APN_ACTIVATE_PERIOD = 30 * 1000;
 #ifdef BASE_POWER_IMPROVEMENT
 class CellularDataPowerSaveModeSubscriber;
 #endif
+class CellularDataHandler;
+
+/*
+ * MDM 策略参数 watcher 的回调上下文。
+ * OnMdmPolicyChanged 由 beget 在 IPC 线程异步回调，触发时机不受本模块控制
+ * （注册成功不会推送当前值，初始策略状态由 InitMdmPolicyWatcher 显式补查；
+ * 参数变更即分发）。RemoveParameterWatcher 不会中止已在途的回调，但其内部
+ * 互斥量保证：返回时在途回调已全部分发完成，注销成功后不再分发新回调。
+ * context 不能使用裸 this：当 CellularDataHandler 的最后一个
+ * shared_ptr 释放后，回调里再走 SendEvent -> shared_from_this() 会抛
+ * bad_weak_ptr（SIGABRT）。此处持有 weak_ptr，回调中 lock() 失败即直接丢弃通知。
+ */
+struct MdmPolicyWatchContext {
+    std::weak_ptr<CellularDataHandler> handler_;
+};
+
 class CellularDataHandler : public TelEventHandler, public CoreServiceCommonEventCallback {
 public:
     explicit CellularDataHandler(int32_t slotId);
     ~CellularDataHandler();
     void Init();
+    // 生命周期接口（与 Init 对称）：仅允许 handler 的创建/销毁线程串行调用，
+    // 非线程安全；禁止在 beget 回调线程（OnMdmPolicyChanged 内）或本 handler
+    // 事件回调中调用（同步等待在途回调分发会引入自等待风险）。
+    void UninitMdmPolicyWatcher();
     bool ReleaseNet(const NetRequest &request);
     bool RequestNet(const NetRequest &request);
     void ProcessEvent(const AppExecFwk::InnerEvent::Pointer &event) override;
@@ -248,6 +270,7 @@ private:
     uint64_t internalApnActTime_ = 0;
     int32_t retryCreateApnTimes_ = 0;
     int mdmPolicyWatchFd_ = -1;
+    std::unique_ptr<MdmPolicyWatchContext> mdmWatchContext_ = nullptr;
 
     using Fun = std::function<void(const AppExecFwk::InnerEvent::Pointer &event)>;
     std::map<uint32_t, Fun> eventIdMap_ {
