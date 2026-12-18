@@ -3188,7 +3188,8 @@ bool CellularDataHandler::IsBlockSetRilAttachApn()
         int32_t psRadioTech = 0;
         CoreManagerInner::GetInstance().GetPsRadioTech(slotId_, psRadioTech);
         return (psRadioTech == static_cast<int32_t>(RadioTech::RADIO_TECHNOLOGY_NR) ||
-                psRadioTech == static_cast<int32_t>(RadioTech::RADIO_TECHNOLOGY_LTE));
+                psRadioTech == static_cast<int32_t>(RadioTech::RADIO_TECHNOLOGY_LTE) ||
+                psRadioTech == static_cast<int32_t>(RadioTech::RADIO_TECHNOLOGY_LTE_CA));
     }
     // LCOV_EXCL_STOP
     lastNumeric_ = currentNumeric;
